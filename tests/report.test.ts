@@ -224,8 +224,25 @@ describe('aiusage additions', () => {
       costIncluded: true,
       priceSources: ['litellm@2026-07-26'],
       generatedAt: '2026-07-26T12:00:00.000Z',
+      billing: {},
     });
     expect(meta.notices.map((notice) => notice.code)).toContain('not-configured');
+  });
+
+  it('carries the stated billing plans in meta, so a reader can set paid beside API cost', () => {
+    const { collection, costing, options } = fixtures(true);
+    const billing = new Map([
+      ['claude', { kind: 'subscription', monthlyUsd: 160 } as const],
+      ['openrouter', { kind: 'metered' } as const],
+    ]);
+    const { meta } = buildPeriodReport([], totalsOf([]), collection, costing, {
+      ...options,
+      billing,
+    });
+    expect(meta.billing).toEqual({
+      claude: { kind: 'subscription', monthlyUsd: 160 },
+      openrouter: { kind: 'metered' },
+    });
   });
 
   it('keeps the version in step with package.json', () => {

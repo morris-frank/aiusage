@@ -230,7 +230,8 @@ already parsing ccusage output keeps working:
     "costIncluded": true, "priceSources": ["litellm@2026-07-26"],
     "providers": [ /* per platform: status, capabilities, identity, recordCount, totalCost */ ],
     "unattributedCost": [ /* billed money that is not token consumption */ ],
-    "notices": [ /* every diagnostic: code, level, provider, message */ ]
+    "notices": [ /* every diagnostic: code, level, provider, message */ ],
+    "billing": { /* AIUSAGE_BILLING as stated, e.g. "claude": { "kind": "subscription", "monthlyUsd": 160 } */ }
   }
 }
 ```

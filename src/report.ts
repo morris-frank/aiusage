@@ -24,6 +24,7 @@
 import type { Bucket, PeriodBucket, SplitDimension } from './aggregate.js';
 import { totalTokens } from './aggregate.js';
 import type { Collection } from './collect.js';
+import type { BillingPlan } from './config.js';
 import type { CostedRecord, CostingResult, CostSource } from './cost.js';
 import { canonicalModelId } from './models.js';
 import { microsToUsd } from './money.js';
@@ -141,6 +142,11 @@ export type ReportMeta = {
     reason: string;
   }[];
   notices: Diagnostic[];
+  /**
+   * aiusage addition: how each agent is actually paid for, as stated in
+   * `AIUSAGE_BILLING` — configuration, not measured. Empty when none is stated.
+   */
+  billing: Record<string, BillingPlan>;
 };
 
 export type PeriodReport = {
@@ -172,6 +178,7 @@ export type ReportOptions = {
   includeCost: boolean;
   generatedAt: Date;
   priceSources: readonly string[];
+  billing?: ReadonlyMap<string, BillingPlan>;
 };
 
 const BREAKDOWN_KEY: Record<Exclude<SplitDimension, 'model'>, keyof ReportRow> = {
@@ -353,6 +360,7 @@ function buildMeta(
       ...modelCanonicalizationNotice(costing.records),
       ...extraNotices,
     ],
+    billing: Object.fromEntries(options.billing ?? []),
   };
 }
 

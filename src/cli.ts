@@ -250,6 +250,7 @@ export async function run(environment: CliEnvironment): Promise<number> {
     includeCost: options.includeCost,
     generatedAt: environment.now,
     priceSources: priceBook?.sources ?? [],
+    billing: config.billing,
   };
   const renderOptions: RenderOptions = {
     color: options.color,

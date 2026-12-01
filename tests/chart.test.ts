@@ -105,6 +105,7 @@ function report(
       providers: [],
       unattributedCost: [],
       notices: [],
+      billing: {},
       ...overrides,
     },
   };
