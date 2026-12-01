@@ -21,7 +21,7 @@ import {
   type SplitDimension,
   totalsOf,
 } from './aggregate.js';
-import { renderReportHtml, renderReportSvg } from './chart/index.js';
+import { renderReportSvg } from './chart/index.js';
 import { collectUsage, createHttpClient } from './collect.js';
 import { type ConfigError, loadConfig, type RuntimeConfig } from './config.js';
 import { applyCosts, type CostingResult } from './cost.js';
@@ -87,10 +87,10 @@ USAGE
   aiusage agents [options]           usage grouped by agent (with --local)
   aiusage providers                  what each configured source can answer
   aiusage pricing [--model <id>]     unit prices, with their source
-  aiusage report [--out <file>]      the report figure (SVG, or --format html);
+  aiusage report [--out <file>]      the report figure (SVG; --json for its data);
                                       starts at the local ledger's first day
                                       (90 days without one), --local implied,
-                                      saved as HTML to $AIUSAGE_REPORT_DIR (default:
+                                      saved as SVG to $AIUSAGE_REPORT_DIR (default:
                                       the working directory) unless --print or
                                       --out says otherwise
 
@@ -107,8 +107,6 @@ OPTIONS
                               (default for report; --no-local opts out)
   -O, --offline              price from the cached tables only; never fetch
       --out <file>           write the figure to a file instead of stdout
-      --format <svg|html>    figure format for the report command (default: svg,
-                              or html when --local saves to a file)
       --print                print the report figure to stdout even with --local
       --granularity <g>      report grain: daily|weekly|monthly (default: daily)
       --hourly               ask for hourly buckets, so time-of-day statistics can
@@ -152,9 +150,6 @@ type ParsedOptions = {
   /** Fuse local agent usage (ccusage) into the report. */
   local: boolean;
   out: string | null;
-  /** Null when `--format` was not given, so the report command can pick its
-   * own default instead of always falling back to svg. */
-  format: 'svg' | 'html' | null;
   /** Force the report figure to stdout even when `--local` would otherwise
    * default to a file — the escape hatch back to the old behaviour. */
   print: boolean;
@@ -378,17 +373,12 @@ function emitFigure(
   const chartOptions = {
     series: seriesDimension(options.splits),
     includeCost: options.includeCost,
-    billing: config.billing,
   };
   const autoSave = options.local && !options.json && !options.out && !options.print;
-  const format = options.format ?? (autoSave ? 'html' : 'svg');
   const content = options.json
     ? JSON.stringify(report, null, 2)
-    : format === 'html'
-      ? renderReportHtml(report, chartOptions)
-      : renderReportSvg(report, chartOptions);
-  const out =
-    options.out ?? (autoSave ? defaultReportPath(environment, config, options, format) : null);
+    : renderReportSvg(report, chartOptions);
+  const out = options.out ?? (autoSave ? defaultReportPath(environment, config, options) : null);
 
   if (!out) {
     environment.stdout(content);
@@ -411,12 +401,11 @@ function defaultReportPath(
   environment: CliEnvironment,
   config: RuntimeConfig,
   options: ParsedOptions,
-  format: 'svg' | 'html',
 ): string {
   const today = toDateString(environment.now);
   return join(
     config.reportDir ?? environment.cwd,
-    `${today}-aiusage-report-${options.range.since}-to-${options.range.until}.${format}`,
+    `${today}-aiusage-report-${options.range.since}-to-${options.range.until}.svg`,
   );
 }
 
@@ -560,7 +549,6 @@ const CLI_OPTIONS = {
   'no-local': { type: 'boolean', default: false },
   offline: { type: 'boolean', short: 'O', default: false },
   out: { type: 'string' },
-  format: { type: 'string' },
   print: { type: 'boolean', default: false },
   granularity: { type: 'string' },
   hourly: { type: 'boolean', default: false },
@@ -613,7 +601,6 @@ export function parseCli(environment: CliEnvironment): ParsedOptions | null {
     // their own machine's whole picture; --no-local opts back out.
     local: values['no-local'] === true ? false : values.local === true || command === 'report',
     out: values.out ?? null,
-    format: parseFormat(values.format),
     print: values.print === true,
     granularity: parseGranularity(values.granularity, command),
     // `report` draws the time-of-day panels, so it pays for hourly buckets by
@@ -688,15 +675,6 @@ function parseProviders(provider: string[] | undefined): ProviderId[] {
     if (!resolved.includes(found)) resolved.push(found);
   }
   return resolved.length > 0 ? resolved : [...PROVIDER_IDS];
-}
-
-/** Null means "not given" — `report` picks its own default from there. */
-function parseFormat(format: string | undefined): 'svg' | 'html' | null {
-  if (format === undefined) return null;
-  if (format !== 'svg' && format !== 'html') {
-    throw new UsageError(`Unknown --format "${format}". Expected svg or html.`);
-  }
-  return format;
 }
 
 function parseSplits(split: string[] | undefined, command: Command): SplitDimension[] {

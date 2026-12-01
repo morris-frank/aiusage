@@ -121,7 +121,7 @@ without credentials is **skipped and said so**.
 | `AIUSAGE_CCUSAGE_TIMEOUT_MS` | Local | Timeout for that subprocess (default 120000). |
 | `AIUSAGE_LOCAL_LEDGER` | Local | File that keeps every local row seen, so deleted agent logs never shrink a total. |
 | `AIUSAGE_LOCAL_BILLED_VIA` | Local | `agent:platform[:key name],…` — local agents a platform already bills; their local rows are dropped and that key's rows credited to the agent. |
-| `AIUSAGE_BILLING` | — | `agent:metered`, `agent:credits` or `agent:subscription:<USD/month>`, comma-separated — how each agent is actually paid for. The page then sets "actually paid" beside every API-rate cost; an agent with no stated plan stays at API rates and is named. |
+| `AIUSAGE_BILLING` | — | `agent:metered`, `agent:credits` or `agent:subscription:<USD/month>`, comma-separated — how each agent is actually paid for. Carried as stated in the JSON's `meta.billing`, so a reader can set "actually paid" beside API-rate cost. |
 | `AIUSAGE_REPORT_DIR` | — | Where `report` saves its figure; the working directory otherwise. |
 
 OpenAI and Anthropic remain one credential each: their admin keys are org-scoped, and
@@ -255,12 +255,12 @@ aiusage report                  the report figure: 90-day window, --local implie
 `-j/--json` · `-s/--since <date>` · `-u/--until <date>` · `--days <n>` · `-z/--timezone <tz>`
 · `-p/--provider <list>` · `--split <model,apiKey,account,workspace,provider,agent>` ·
 `-b/--breakdown` · `--local` · `--hourly` · `-O/--offline` · `--no-cost` · `--compact` ·
-`--color/--no-color`. `report` also takes `--out <file>`, `--format svg|html`, `--print` and
+`--color/--no-color`. `report` also takes `--out <file>`, `--print` and
 `--granularity daily|weekly|monthly`.
 
 `report` fuses local agent usage by default (it's usually a person looking at their own
-machine's whole picture) and defaults to writing an HTML file instead of stdout, named
-`<today>-aiusage-report-<since>-to-<until>.html` in `$AIUSAGE_REPORT_DIR` (the working
+machine's whole picture) and defaults to writing an SVG file instead of stdout, named
+`<today>-aiusage-report-<since>-to-<until>.svg` in `$AIUSAGE_REPORT_DIR` (the working
 directory when that is unset; a leading `~/` is expanded). Missing directories are created.
 `--no-local` drops the local fusion; `--print` opts back out to stdout; an explicit `--out`
 always wins; `--json` is unaffected either way.
@@ -309,8 +309,7 @@ Computed from the same period rows the figure draws, so every source is included
 `aiusage report` draws the same numbers as panels on one shared time axis:
 
 1. **cost per period** and **tokens per period**, stacked by series: where the volume went
-   is rarely the same shape as where the money went. The HTML page shows them as one panel
-   with a Cost / Tokens toggle; a bare SVG draws both;
+   is rarely the same shape as where the money went;
 2. **token mix**, the share of each period that was uncached input, output, cache write and
    cache read, so a change in caching shows up on its own axis;
 3. **top models**, ranked by cost (or tokens) as a dot chart: position along a shared scale
@@ -330,14 +329,13 @@ as a colour, so no series depends on hue alone; the marks are the vendors' own l
 from LobeHub's MIT-licensed icon set (see [`brand/vendor-marks/`](brand/vendor-marks/)), and
 a name that does not identify a vendor gets a neutral one.
 
-Output is a self-contained SVG (no fonts, no scripts, no network), or a printable white page
-with `--format html`, which adds a summary strip, the period table with a cost bar and a
-token-mix bar per row, what every source actually answered, and every notice.
+Output is a self-contained SVG (no fonts, no scripts, no network). For a page, render
+`report --json` yourself: it carries every number, notice and billing plan the figure uses.
 
 ```bash
 aiusage report --days 30 --out spend.svg          # series = provider
 aiusage report --local --split agent --out by-agent.svg
-aiusage report --granularity monthly --days 365 --format html --out year.html
+aiusage report --granularity monthly --days 365 --out year.svg
 aiusage report --json                              # the numbers behind the figure
 ```
 

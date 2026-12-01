@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { estimateFrame, estimateModel, estimateScript } from '../src/chart/estimate.js';
-import { renderReportHtml, renderReportSvg } from '../src/chart/index.js';
-import { tableTokens } from '../src/chart/page.js';
+import { renderReportSvg } from '../src/chart/index.js';
 import { displayModel, vendorOf } from '../src/chart/tokens.js';
 import type { DimensionBreakdown, ModelBreakdown, PeriodReport, ReportRow } from '../src/report.js';
 import type { TimeOfDayStatistics } from '../src/statistics.js';
@@ -274,56 +272,9 @@ describe('report figure', () => {
     expect(svg).toContain('Rows kept in the local ledger');
   });
 
-  it('draws a phone-width figure beside the desktop one, with its own ids', () => {
-    const html = renderReportHtml(report([row('2026-07-25', { anthropic: 2 })]), OPTIONS);
-    expect(html).toContain('<figure class="narrow">');
-    expect(html).toContain('id="aiusage-chart-title-narrow"');
-    expect(html.match(/id="aiusage-chart-title"/g)).toHaveLength(1);
-  });
-
   it('edges a colour too light for white instead of letting it vanish', () => {
     const svg = renderReportSvg(report([row('2026-07-25', { openrouter: 2 })]), OPTIONS);
     expect(svg).toMatch(/fill="#C8FF01" stroke="#[0-9A-F]{6}"/);
-  });
-
-  it('projects the year from its known days plus the rest at the posterior rate', () => {
-    const days = Array.from({ length: 25 }, (_, index) =>
-      row(`2026-07-${String(index + 1).padStart(2, '0')}`, { anthropic: 1 }),
-    );
-    const html = renderReportHtml(
-      report(days, { range: { since: '2026-07-01', until: '2026-07-25' } }),
-      OPTIONS,
-    );
-    expect(html).toContain('data-card-value>≈ $1<');
-    // 25 known days at $1 plus the other 340 days of 2026 at $1.
-    expect(html).toContain('data-card-year style="color:#939393">2026 projected ≈ $365<');
-    expect(html).not.toContain('July · projected');
-  });
-
-  it('ships a page script that parses', () => {
-    expect(() => new Function(estimateScript())).not.toThrow();
-  });
-
-  it('weights recent days more in the decayed estimate and recomputes it as of an earlier day', () => {
-    // Twenty days at $1, then five at $11: the decayed mean leans to the recent
-    // days, the flat mean does not, and as of day 19 both read the $1 regime.
-    const days = Array.from({ length: 25 }, (_, index) =>
-      row(`2026-07-${String(index + 1).padStart(2, '0')}`, { anthropic: index < 20 ? 1 : 11 }),
-    );
-    const model = estimateModel(
-      report(days, { range: { since: '2026-07-01', until: '2026-07-25' } }),
-      OPTIONS,
-    );
-    if (!model) throw new Error('expected a model');
-    expect(model.values).toHaveLength(25);
-    const now = estimateFrame(model, 24);
-    expect(now.flat).toBeCloseTo(3, 6);
-    expect(now.mean).toBeGreaterThan(now.flat);
-    expect(estimateFrame(model, 19).mean).toBeCloseTo(1, 6);
-    // Twenty identical days leave no spread; the regime change does.
-    expect(estimateFrame(model, 19).sd).toBeCloseTo(0, 6);
-    expect(now.sd).toBeGreaterThan(0);
-    expect(now.nEff).toBeLessThan(25);
   });
 
   it('says in the caption when cost was not collected', () => {
@@ -348,49 +299,8 @@ describe('report figure', () => {
     expect(svg).not.toContain('<b>');
   });
 
-  it('wraps the figure in a printable white page with the period table', () => {
-    const html = renderReportHtml(report([row('2026-07-25', { anthropic: 2 })]), OPTIONS);
-    expect(html.startsWith('<!doctype html>')).toBe(true);
-    expect(html).toContain('<svg');
-    // Reports are white surfaces in this visual language; bone prints muddy.
-    expect(html).toContain('background: #fff');
-    expect(html).toContain('class="left period">2026-07-25<');
-    expect(html).toContain('some-model');
-    expect(html).toContain('<tr data-period="2026-07-25">');
-    expect(html).toContain('<th scope="col"');
-  });
-
-  it('lists the newest period first, since the page is read for what happened lately', () => {
-    const html = renderReportHtml(
-      report([row('2026-07-24', { anthropic: 1 }), row('2026-07-25', { anthropic: 3 })]),
-      OPTIONS,
-    );
-    expect(html.indexOf('period">2026-07-25<')).toBeLessThan(html.indexOf('period">2026-07-24<'));
-  });
-
-  it('puts cost, tokens and token mix behind tabs on the page, but keeps the panels in a bare SVG', () => {
+  it('draws cost, tokens and token mix as separate panels', () => {
     const data = report([row('2026-07-25', { anthropic: 2 })]);
-    const html = renderReportHtml(data, OPTIONS);
-    expect(html).toContain('<g data-panel="per-period">');
-    for (const view of ['cost', 'tokens', 'mix']) {
-      // Each view has its own legend and scaffold layer, and a tab to show it —
-      // once in the desktop figure and once in the phone one. Mix also has its
-      // own bars in the panning pane.
-      expect(html.match(new RegExp(`<g data-layer="${view}">`, 'g'))?.length).toBe(
-        view === 'mix' ? 6 : 4,
-      );
-      expect(html).toContain(`data-show="${view}"`);
-    }
-    // Shares of the series and of the models are views of their own, with their own bars.
-    for (const view of ['series', 'models']) {
-      expect(html.match(new RegExp(`<g data-layer="${view}">`, 'g'))?.length).toBe(6);
-      expect(html).toContain(`svg[data-view="${view}"] [data-layer="bars"]`);
-    }
-    expect(html).toContain('Token share by provider');
-    // One set of bars carries both measures' geometry, so a switch can animate it.
-    expect(html).toMatch(/<rect [^>]*data-cost="[\d.]+ [\d.]+" data-tokens="[\d.]+ [\d.]+"/);
-    expect(html).toContain('svg[data-view="mix"] [data-layer="bars"]');
-
     const svg = renderReportSvg(data, OPTIONS);
     expect(svg).not.toContain('data-show=');
     expect(svg).toContain('data-panel="cost-daily"');
@@ -398,43 +308,7 @@ describe('report figure', () => {
     expect(svg).toContain('data-panel="token-mix"');
   });
 
-  it('gives the table the shape of its numbers, and a provenance badge per row', () => {
-    const html = renderReportHtml(
-      report([row('2026-07-24', { anthropic: 1 }), row('2026-07-25', { anthropic: 3 })]),
-      OPTIONS,
-    );
-    // A cost bar proportional to the largest row, so the table reads at a glance.
-    expect(html).toContain('class="bar" style="width:100.0%"');
-    expect(html).toContain('class="bar" style="width:33.3%"');
-    // The four-segment token mix
-    expect(html).toContain('class="mix"');
-    // Vendor marks travel with the row, and models are chips rather than prose.
-    expect(html).toContain('class="marks grid"');
-    expect(html).toContain('title="some-model">Some model<');
-  });
-
-  it('embeds every harness and platform logo in the page, so it needs no network', () => {
-    const html = renderReportHtml(
-      report([
-        row('2026-07-25', {
-          claude: 1,
-          codex: 1,
-          pi: 1,
-          antigravity: 1,
-          anthropic: 1,
-          openrouter: 1,
-          'some-key-7f2': 1,
-        }),
-      ]),
-      OPTIONS,
-    );
-    for (const mark of ['claudecode', 'openai', 'pi', 'antigravity', 'anthropic', 'openrouter']) {
-      expect(html).toContain(`<g data-mark="${mark}"`);
-    }
-    expect(html).not.toMatch(/<(img|use|image)\b[^>]*(src|href)=/);
-  });
-
-  it('widens the figure rather than drawing sub-minimum bars, and the page scrolls it inside the figure', () => {
+  it('widens the figure rather than drawing sub-minimum bars', () => {
     const svgFor = (count: number) =>
       renderReportSvg(
         report(
@@ -451,209 +325,6 @@ describe('report figure', () => {
     expect(wide).toContain('data-expanded');
     expect(wide).toContain('viewBox="0 0 1414 ');
     expect(wide).toContain('width="8.1"');
-    // The page's figure keeps its width; only the per-period plot pans.
-    const page = renderReportSvg(
-      report(Array.from({ length: 90 }, () => row('2026-07-01', { anthropic: 1 }))),
-      {
-        ...OPTIONS,
-        interactive: true,
-      },
-    );
-    expect(page).not.toContain('data-expanded');
-    expect(page).toContain('data-scroll="50"');
-  });
-
-  it('spoilers the provenance caption on the page, and the page figure carries no hidden copy', () => {
-    const html = renderReportHtml(report([row('2026-07-25', { anthropic: 2 })]), OPTIONS);
-    expect(html).toContain('<details class="provenance">');
-    expect(html).toContain('<summary>Sources, notices and method</summary>');
-    expect(html).toContain('Cost provenance: reported');
-    // A hidden caption would still take the figure's height; print opens the details instead.
-    expect(html).not.toContain('data-part="caption"');
-    expect(html).toContain("addEventListener('beforeprint'");
-    expect(renderReportSvg(report([row('2026-07-25', { anthropic: 2 })]), OPTIONS)).toContain(
-      'data-part="caption"',
-    );
-  });
-
-  it('sets what was actually paid under the stated plans beside the API cost', () => {
-    const days = Array.from({ length: 10 }, (_, index) => {
-      const day = row(`2026-07-${String(index + 1).padStart(2, '0')}`, {
-        claude: 5,
-        openrouter: 1,
-      });
-      day.agentBreakdowns = [
-        breakdown('claude', 5),
-        breakdown('openrouter', 1),
-        breakdown('gemini', 0.5),
-      ];
-      return day;
-    });
-    const data = report(days, { range: { since: '2026-07-01', until: '2026-07-10' } });
-    const billing = new Map([
-      ['claude', { kind: 'subscription', monthlyUsd: 36.5 } as const],
-      ['openrouter', { kind: 'metered' } as const],
-    ]);
-    const html = renderReportHtml(data, { ...OPTIONS, billing });
-    // 10 days of a $36.50/month plan is $12; OpenRouter's $10 metered; Gemini's
-    // $5 has no stated plan, so it stays in the sum at API rates.
-    expect(html).toContain('actually paid ≈ $27');
-    // The page script names the phrase too, so look for it as rendered text.
-    expect(renderReportHtml(data, OPTIONS)).not.toMatch(/>actually paid ≈ /);
-  });
-
-  it('shades each token-class column by half percentile, half share of the maximum', () => {
-    const days = Array.from({ length: 10 }, (_, index) => ({
-      ...row(`2026-07-${String(index + 1).padStart(2, '0')}`, { anthropic: 1 }),
-      inputTokens: (index + 1) * 100,
-    }));
-    const html = renderReportHtml(report(days), OPTIONS);
-    const shade = (dot: string, value: string, exact: string) =>
-      new RegExp(
-        `<td class="col-input heat" style="--dot:${dot}px;[^"]*" title="${exact}"><span>${value}</span></td>`,
-      );
-    // Top rank and the maximum: the densest screen.
-    expect(html).toMatch(shade('1.70', '1K', '1,000'));
-    // The fifth of ten: (4/9 + 1/2) / 2 of the ramp.
-    expect(html).toMatch(shade('1.17', '500', '500'));
-  });
-
-  it('writes table token counts in whole thousands below a million and whole millions above', () => {
-    expect(tableTokens(640)).toBe('640');
-    expect(tableTokens(600_400)).toBe('600K');
-    expect(tableTokens(999_700)).toBe('1M');
-    expect(tableTokens(600_400_000)).toBe('600M');
-    // No B: it reads too close to M in a column of them.
-    expect(tableTokens(6_000_000_000)).toBe('6,000M');
-  });
-
-  it('marks the token-class table columns so a phone can fold them away', () => {
-    const html = renderReportHtml(report([row('2026-07-25', { anthropic: 2 })]), OPTIONS);
-    expect(html).toContain(
-      '.col-models, .col-input, .col-output, .col-cache-w, .col-cache-r { display: none; }',
-    );
-    for (const cls of ['class="left col-models"', 'class="col-input"', 'class="col-cache-r"']) {
-      expect(html).toContain(cls);
-    }
-  });
-
-  it('draws cache reads as a pie of the input side and concentration as a share bar', () => {
-    const data = report(
-      [row('2026-07-24', { anthropic: 1 }), row('2026-07-25', { anthropic: 9 })],
-      {},
-      {
-        timeOfDay: timeOfDay({ 9: 6, 22: 3 }),
-        concentration: {
-          unit: 'daily',
-          measure: 'cost',
-          activePeriods: 2,
-          topShare: 0.9,
-          periodsForHalf: 1,
-          topDecileShare: 0.9,
-          topDecilePeriods: 1,
-        },
-      },
-    );
-    data.totals = {
-      ...data.totals,
-      inputTokens: 1000,
-      cacheCreationTokens: 0,
-      cacheReadTokens: 3000,
-    };
-    const html = renderReportHtml(data, OPTIONS);
-    // The hour statistic stays in the JSON; on a mixed run a card would show a sliver as the day.
-    expect(html).not.toContain('Busiest hour');
-    // 3000 cache reads against 1000 other input: three quarters of the input side.
-    expect(html).toContain('>75%<svg class="glyph"');
-    expect(html).toContain('stroke-dasharray="75.0 100"');
-    expect(html).toContain(
-      'class="share" role="img" aria-label="90.0% share"><span style="width:90.0%">',
-    );
-  });
-
-  it('says a card statistic is absent instead of drawing a zero', () => {
-    const data = report([row('2026-07-25', { anthropic: 2 })]);
-    data.totals = { ...data.totals, inputTokens: 0, totalTokens: 0 };
-    const html = renderReportHtml(data, OPTIONS);
-    expect(html).toContain('no input tokens reported');
-    expect(html).toContain('not computed: needs more than one day with usage');
-    expect(html).not.toContain('class="glyph"');
-    expect(html).not.toContain('class="share"');
-  });
-
-  it('lists every source with what it actually answered', () => {
-    const html = renderReportHtml(
-      report([row('2026-07-25', { anthropic: 2 })], {
-        providers: [
-          {
-            id: 'openrouter',
-            label: 'OpenRouter',
-            status: 'partial',
-            capabilities: {
-              usage: true,
-              reportedCost: true,
-              splitByModel: false,
-              splitByApiKey: false,
-              splitByAccount: false,
-              splitByWorkspace: false,
-              livePricing: true,
-              hourly: false,
-              maxLookbackDays: 30,
-            },
-            identity: null,
-            recordCount: 0,
-            costSource: 'unavailable',
-          },
-        ],
-      }),
-      OPTIONS,
-    );
-    expect(html).toContain('OpenRouter');
-    expect(html).toContain('class="badge partial"');
-    expect(html).toContain('no splits');
-    expect(html).toContain('unknown, not zero');
-  });
-
-  it('keeps skipped sources and diagnostics visible because absent is not zero', () => {
-    const html = renderReportHtml(
-      report([row('2026-07-25', { anthropic: 2 })], {
-        providers: [
-          {
-            id: 'openai',
-            label: 'OpenAI',
-            status: 'skipped',
-            capabilities: {
-              usage: false,
-              reportedCost: false,
-              splitByModel: false,
-              splitByApiKey: false,
-              splitByAccount: false,
-              splitByWorkspace: false,
-              livePricing: false,
-              hourly: false,
-              maxLookbackDays: null,
-            },
-            identity: null,
-            recordCount: 0,
-            costSource: 'unavailable',
-          },
-        ],
-        notices: [
-          {
-            provider: 'openai',
-            level: 'info',
-            code: 'not-configured',
-            message: 'OpenAI is not configured — usage is unknown, not zero.',
-          },
-        ],
-      }),
-      OPTIONS,
-    );
-
-    expect(html).toContain('OpenAI');
-    expect(html).toContain('class="badge skipped"');
-    expect(html).toContain('<h2>Notices</h2>');
-    expect(html).toContain('not-configured');
   });
 
   it('describes the SVG and its provenance for screen-reader users', () => {
@@ -661,14 +332,6 @@ describe('report figure', () => {
     expect(svg).toContain('aria-labelledby="aiusage-chart-title aiusage-chart-desc"');
     expect(svg).toContain('<desc id="aiusage-chart-desc">');
     expect(svg).toContain('Cost provenance and incomplete-source status');
-  });
-
-  it('gives the page legend a running sum per period, so the scrub can show it through any day', () => {
-    const rows = [1, 2, 3].map((day) => row(`2026-07-0${day}`, { anthropic: 2 }));
-    const svg = renderReportSvg(report(rows), { ...OPTIONS, interactive: true });
-    expect(svg).toContain('data-cum="$0|$2|$4|$6"');
-    // The static figure has no scrub and carries no running sums.
-    expect(renderReportSvg(report(rows), OPTIONS)).not.toContain('data-cum');
   });
 
   it('never overprints two dates at the right edge of the axis', () => {

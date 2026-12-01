@@ -6,20 +6,18 @@
  *
  *   - **cost per period** and **tokens per period**, each stacked by series —
  *     composition and the peak period, and where the volume went, which is not
- *     the same shape as where the money went. On the page they share one box
- *     behind a toggle; a bare SVG draws both;
+ *     the same shape as where the money went;
  *   - **token mix**, the share of each period that was uncached input, output,
  *     cache write and cache read. Absolute tokens are already in the panel above,
  *     so this one is normalised: it answers "what kind of tokens", and a caching
- *     change shows up here first. On the page two more normalised views join it:
- *     each period's tokens by series and by top model;
+ *     change shows up here first;
  *   - **top models** beside **cumulative cost** per series, each line labelled
  *     at its end point.
  *
  * No time-of-day panel: ccusage and OpenRouter report whole days only, so an
  * hour panel could draw only the remaining platforms — on a `--local` run, a
  * sliver of the spend presented as the whole day's shape. The statistic stays
- * in the JSON and the page's summary strip, where its coverage is stated.
+ * in the JSON, where its coverage is stated.
  *
  * The **top models** panel answers a different question from the series
  * panels above: not "how did this move over time" but "which model, ranked".
@@ -49,12 +47,10 @@
  * its fill and takes a darker edge from `inkOf`.
  *
  * Below 640 units wide the figure lays itself out for a phone: paired panels
- * stack, the legend takes two columns, and labels shorten. The page draws both
- * widths and shows the one that fits.
+ * stack, the legend takes two columns, and labels shorten.
  */
 
 import type { SplitDimension } from '../aggregate.js';
-import type { BillingPlan } from '../config.js';
 import type { DimensionBreakdown, PeriodReport, ReportRow } from '../report.js';
 import {
   canonicalName,
@@ -82,14 +78,6 @@ export type ChartOptions = {
    * page that already carries the heading, so the title is not printed twice.
    */
   header?: boolean;
-  /**
-   * Draw cost, tokens and token mix per period as one tabbed panel. Only the
-   * page sets this: it carries the script and styles the tabs need, and a bare
-   * SVG keeps the separate panels so it loses nothing.
-   */
-  interactive?: boolean;
-  /** How each agent is actually paid for; the page sets out-of-pocket cost beside API cost. */
-  billing?: ReadonlyMap<string, BillingPlan>;
 };
 
 export type Series = {
@@ -118,18 +106,9 @@ type PanelSpec =
       title: string;
       measure: Measure;
       rows: RankedRow[];
-    }
-  | {
-      /** Per-period views sharing one box, one shown at a time (the page's tabs). */
-      kind: 'tabs';
-      id: string;
-      views: readonly TabView[];
     };
 
 type MixSpec = { kind: 'mix'; id: string; title: string };
-/** Each period's tokens as shares of the figure's series, or of its top models. */
-type ShareSpec = { kind: 'share'; id: string; title: string; tab: string; of: 'series' | 'models' };
-type TabView = StackedSpec | MixSpec | ShareSpec;
 
 /** Panels are laid out in rows: one full-width panel, or two side by side. */
 type PanelRow = PanelSpec[];
@@ -163,8 +142,6 @@ const PANEL_GAP = 74;
 const RANK_ROW_HEIGHT = 22;
 /** A legend entry is two lines: mark and name, then its total. */
 const LEGEND_ROW = 36;
-/** Models drawn in the model-share view before the tail folds into "Other". */
-const SHARE_MODELS = 7;
 
 /** Margins and label budgets, which a phone-width figure has to spend differently. */
 type Layout = {
@@ -229,31 +206,20 @@ export function renderReportSvg(report: PeriodReport, options: ChartOptions): st
   const rows = periodsOf(report);
   const requested = options.width ?? 960;
   // A bar under ~8px stops reading as a bar. When the window holds more periods
-  // than the requested width can honour at that minimum, a static figure widens
-  // and says so with `data-expanded`; the page's figure keeps its width and pans
-  // only the per-period plot instead (see `tabsPanel`).
-  const width = options.interactive
-    ? requested
-    : Math.max(requested, layoutWidthFloor(requested, rows.length));
-  // The page's figure has no end labels to make room for: the y labels hang in a
-  // narrow left gutter and the plot runs to the right edge, square with the cards.
-  const layout = options.interactive
-    ? { ...layoutFor(requested), left: 50, rightMargin: 2 }
-    : layoutFor(requested);
+  // than the requested width can honour at that minimum, the figure widens and
+  // says so with `data-expanded`.
+  const width = Math.max(requested, layoutWidthFloor(requested, rows.length));
+  const layout = layoutFor(requested);
   const margin = layout.left;
   const right = width - layout.rightMargin;
   const series = buildSeries(rows, breakdownsOf(options.series), options.includeCost);
-  const modelSeries = options.interactive ? buildModelSeries(rows) : [];
   // On a phone a paired row would leave each panel a thumbnail; stack them.
   const panelRows = panelSpecs(report, options).flatMap((row) =>
     layout.narrow ? row.map((spec) => [spec]) : [row],
   );
 
   const withHeader = options.header !== false;
-  const legendRows = Math.max(
-    1,
-    Math.ceil(Math.max(series.length, modelSeries.length) / layout.legendColumns),
-  );
+  const legendRows = Math.max(1, Math.ceil(series.length / layout.legendColumns));
   const firstPanelTop = withHeader ? 150 : 54;
   // The legend sits under the first row, the per-period plot it keys.
   let legendTop = firstPanelTop;
@@ -284,29 +250,21 @@ export function renderReportSvg(report: PeriodReport, options: ChartOptions): st
   }
   const legendBottom = legendTop + (legendRows - 1) * LEGEND_ROW + 15;
   const captionTop = Math.max((placed.at(-1)?.box.bottom ?? firstPanelTop) + 58, legendBottom + 40);
-  // The page carries the caption as text beside the figure (`provenanceDetails`),
-  // so its figure ends under the last axis instead of a hidden caption's height.
-  const captionText = options.interactive
-    ? []
-    : wrapAll(captionLines(report, options, series), width - margin * 2);
-  const height = options.interactive ? captionTop - 18 : captionTop + captionText.length * 15 + 16;
+  const captionText = wrapAll(captionLines(report, options, series), width - margin * 2);
+  const height = captionTop + captionText.length * 15 + 16;
 
   const parts: string[] = [
     `<rect x="0" y="0" width="${width}" height="${height}" fill="${TOKEN.surface}"/>`,
     ...(withHeader ? header(report, options, width, series, layout) : []),
-    ...legendsFor(panelRows, series, modelSeries, legendTop, width, options, layout),
-    ...placed.flatMap(({ spec, box }) => panelGroup(spec, box, rows, series, modelSeries, layout)),
-    ...(options.interactive ? [] : caption(captionText, captionTop, margin)),
+    ...legend(series, legendTop, width, options.includeCost ? 'cost' : 'tokens', layout),
+    ...placed.flatMap(({ spec, box }) => panelGroup(spec, box, rows, series, layout)),
+    ...caption(captionText, captionTop, margin),
   ];
 
-  // The page carries both layouts, so their ids must not collide.
-  const id = layout.narrow ? '-narrow' : '';
   return [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" font-family="${TOKEN.font}"${width > requested ? ' data-expanded' : ''}${options.interactive ? ` data-view="${options.includeCost ? 'cost' : 'tokens'}"` : ''} role="img" aria-labelledby="aiusage-chart-title${id} aiusage-chart-desc${id}">`,
-    `<title id="aiusage-chart-title${id}">${escapeXml(titleOf(options))}</title>`,
-    `<desc id="aiusage-chart-desc${id}">${escapeXml(
-      chartDescription(report, options, series),
-    )}</desc>`,
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" font-family="${TOKEN.font}"${width > requested ? ' data-expanded' : ''} role="img" aria-labelledby="aiusage-chart-title aiusage-chart-desc">`,
+    `<title id="aiusage-chart-title">${escapeXml(titleOf(options))}</title>`,
+    `<desc id="aiusage-chart-desc">${escapeXml(chartDescription(report, options, series))}</desc>`,
     parts.join('\n'),
     '</svg>',
   ].join('\n');
@@ -324,7 +282,7 @@ function chartDescription(
   return `${titleOf(options)} from ${since} to ${until}, showing ${measure} over time and token mix across ${series.length} ${SERIES_NOUN[options.series]} series. ${reporting} sources fully reported; ${incomplete} were partial, skipped, unsupported, or failed. Cost provenance and incomplete-source status are in the figure caption.`;
 }
 
-export function periodsOf(report: PeriodReport): ReportRow[] {
+function periodsOf(report: PeriodReport): ReportRow[] {
   return report.daily ?? report.weekly ?? report.monthly ?? [];
 }
 
@@ -345,34 +303,14 @@ function panelSpecs(report: PeriodReport, options: ChartOptions): PanelRow[] {
   const cost = { kind: 'stacked', id: 'cost-daily', title: `${cadence} cost`, measure } as const;
   const mix = { kind: 'mix', id: 'token-mix', title: 'Token mix' } as const;
   const perPeriod: StackedSpec[] = options.includeCost ? [cost, tokens] : [tokens];
-  const shares: ShareSpec[] = [
-    {
-      kind: 'share',
-      id: 'series-share',
-      title: `Token share by ${SERIES_NOUN[options.series]}`,
-      tab: `${SERIES_NOUN[options.series].replace(/^./, (first) => first.toUpperCase())}s`,
-      of: 'series',
-    },
-    {
-      kind: 'share',
-      id: 'model-share',
-      title: 'Token share by model',
-      tab: 'Models',
-      of: 'models',
-    },
-  ];
-  const rows: PanelRow[] = options.interactive
-    ? [[{ kind: 'tabs', id: 'per-period', views: [...perPeriod, mix, ...shares] }]]
-    : [...perPeriod.map((spec) => [spec]), [mix]];
-
-  return rows;
+  return [...perPeriod.map((spec) => [spec]), [mix]];
 }
 
 function rankedPanelHeight(count: number): number {
   return Math.max(70, count * RANK_ROW_HEIGHT + 20);
 }
 
-export function titleOf(options: ChartOptions): string {
+function titleOf(options: ChartOptions): string {
   const noun = SERIES_NOUN[options.series];
   return options.includeCost ? `LLM spend by ${noun}` : `LLM token usage by ${noun}`;
 }
@@ -394,73 +332,6 @@ function breakdownsOf(dimension: SplitDimension): (row: ReportRow) => SeriesPart
       tokens: measureOf(breakdown, 'tokens'),
       models: breakdown.models ?? [],
     }));
-}
-
-/**
- * The top models by tokens, snapshots merged under their display name, and the
- * tail folded into one disclosed "Other" series so the shares still sum to 100.
- * Models of one vendor take shades of its colour rather than another vendor's
- * hue, so a colour never claims the wrong maker.
- */
-function buildModelSeries(rows: readonly ReportRow[]): Series[] {
-  const all = buildSeries(
-    rows,
-    (row) =>
-      row.modelBreakdowns.map((model) => ({
-        id: displayModel(model.modelName),
-        name: displayModel(model.modelName),
-        cost: model.cost ?? 0,
-        tokens:
-          model.inputTokens +
-          model.outputTokens +
-          model.cacheCreationTokens +
-          model.cacheReadTokens,
-        models: [model.modelName],
-      })),
-    false,
-  );
-  const shown = all.length > SHARE_MODELS + 1 ? all.slice(0, SHARE_MODELS) : all;
-  const seen = new Map<string, number>();
-  for (const entry of shown) {
-    const base = vendorColour(entry.vendor);
-    const step = seen.get(base) ?? 0;
-    seen.set(base, step + 1);
-    entry.colour = shadeOf(base, step);
-  }
-  const tail = all.slice(shown.length);
-  if (tail.length === 0) return shown;
-  const sumAt = (pick: (entry: Series) => number[]) =>
-    rows.map((_row, index) => tail.reduce((sum, entry) => sum + (pick(entry)[index] ?? 0), 0));
-  const tokens = sumAt((entry) => entry.tokens);
-  const cost = sumAt((entry) => entry.cost);
-  return [
-    ...shown,
-    {
-      key: 'other-models',
-      label: `Other ${tail.length} models`,
-      colour: TOKEN.grid,
-      vendor: 'other',
-      cost,
-      tokens,
-      costTotal: cost.reduce((sum, one) => sum + one, 0),
-      tokenTotal: tokens.reduce((sum, one) => sum + one, 0),
-    },
-  ];
-}
-
-/** The vendor colour, then alternately darker and lighter steps of it. */
-function shadeOf(colour: string, step: number): string {
-  if (step === 0) return colour;
-  const amount = Math.ceil(step / 2) * 0.28;
-  const towards = step % 2 === 1 ? 0 : 255;
-  const mixed = [1, 3, 5].map((at) => {
-    const channel = Number.parseInt(colour.slice(at, at + 2), 16);
-    return Math.round(channel + (towards - channel) * Math.min(amount, 0.8));
-  });
-  return `#${mixed
-    .map((channel) => channel.toString(16).padStart(2, '0'))
-    .join('')
-    .toUpperCase()}`;
 }
 
 function buildSeries(
@@ -599,58 +470,12 @@ function header(
   ];
 }
 
-/**
- * The figure's legend. With tabs, each view gets its own — series with cost,
- * series with tokens, the token classes — and shows with its view, so the key
- * always matches the bars under it.
- */
-function legendsFor(
-  panelRows: readonly PanelRow[],
-  series: readonly Series[],
-  modelSeries: readonly Series[],
-  top: number,
-  width: number,
-  options: ChartOptions,
-  layout: Layout,
-): string[] {
-  const tabs = panelRows.flat().find((spec) => spec.kind === 'tabs');
-  if (!tabs) return legend(series, top, width, options.includeCost ? 'cost' : 'tokens', layout);
-  return tabs.views.flatMap((view) => [
-    `<g data-layer="${layerOf(view)}">`,
-    ...(view.kind === 'mix'
-      ? tokenClassKey(layout.left, top)
-      : view.kind === 'share'
-        ? legend(view.of === 'models' ? modelSeries : series, top, width, 'tokens', layout, true)
-        : legend(series, top, width, view.measure, layout, true)),
-    '</g>',
-  ]);
-}
-
-function layerOf(view: TabView): string {
-  if (view.kind === 'share') return view.of;
-  return view.kind === 'mix' ? 'mix' : view.measure;
-}
-
-function tokenClassKey(left: number, y: number): string[] {
-  const parts: string[] = [];
-  let x = left;
-  for (const klass of TOKEN_CLASSES) {
-    parts.push(
-      `<rect x="${x}" y="${y - 9}" width="8" height="8" fill="${klass.colour}"/>`,
-      text(x + 13, y, klass.label, { size: 12, fill: TOKEN.body }),
-    );
-    x += 32 + labelWidth(klass.label);
-  }
-  return parts;
-}
-
 function legend(
   series: readonly Series[],
   top: number,
   width: number,
   measure: Measure,
   layout: Layout,
-  scrubbed = false,
 ): string[] {
   const margin = layout.left;
   const parts: string[] = ['<g data-part="legend">'];
@@ -664,26 +489,11 @@ function legend(
     const y = top + Math.floor(index / columns) * LEGEND_ROW;
     const label = truncate(entry.label, layout.legendLabel);
     const amount = format(measure === 'cost' ? entry.costTotal : entry.tokenTotal);
-    // On the page the amount is the sum through the cards' as-of day: one label
-    // before the first period, then one through each period (the page script).
-    let running = 0;
-    const cumulative = scrubbed
-      ? [
-          format(0),
-          ...(measure === 'cost' ? entry.cost : entry.tokens).map((one) => {
-            running += one;
-            return format(running);
-          }),
-        ]
-      : [];
-    const amountText = text(x + 18, y + 15, amount, { size: 11.5, fill: TOKEN.subtle });
     parts.push(
       // The mark, in the series colour, is the key: no swatch beside it.
       vendorMark(entry.vendor, x, y - 11, 12, inkOf(entry.colour)),
       text(x + 18, y, label, { size: 12, fill: TOKEN.body }),
-      scrubbed
-        ? amountText.replace('<text ', `<text data-cum="${escapeXml(cumulative.join('|'))}" `)
-        : amountText,
+      text(x + 18, y + 15, amount, { size: 11.5, fill: TOKEN.subtle }),
     );
   });
   parts.push('</g>');
@@ -695,11 +505,8 @@ function panelGroup(
   box: Box,
   rows: readonly ReportRow[],
   series: readonly Series[],
-  modelSeries: readonly Series[],
   layout: Layout,
 ): string[] {
-  if (spec.kind === 'tabs') return tabsPanel(spec, box, rows, series, modelSeries, layout);
-
   return [
     `<g data-panel="${spec.id}">`,
     ...panelTitle(spec, box, layout.narrow),
@@ -714,129 +521,8 @@ function panelGroup(
   ];
 }
 
-/**
- * The page's per-period panel: every view drawn into one box, each view's title
- * and scaffold in its own layer, and one set of bars carrying the geometry of
- * every stacked view — so switching cost ⇄ tokens moves the same bars to their
- * new heights instead of swapping two drawings. The page's stylesheet shows one
- * layer at a time; its script animates the bars.
- */
-function tabsPanel(
-  spec: PanelSpec & { kind: 'tabs' },
-  box: Box,
-  rows: readonly ReportRow[],
-  series: readonly Series[],
-  modelSeries: readonly Series[],
-  layout: Layout,
-): string[] {
-  const parts = [`<g data-panel="${spec.id}">`];
-  // Bars, mix and dates sit in a pane at least MIN_SLOT per period wide; when it
-  // outgrows the panel the page pans it (`data-scroll`) under a fixed y axis.
-  const visible = box.right - box.left;
-  const inner = Math.max(visible, rows.length * MIN_SLOT);
-  const innerRight = box.left + inner;
-  const stacks = new Map<Measure, Stack>();
-  for (const view of spec.views) {
-    // On a phone the tabs take the title line; they already name the view.
-    parts.push(
-      `<g data-layer="${layerOf(view)}">`,
-      ...(layout.narrow ? [] : panelTitleText(view.title, box)),
-    );
-    if (view.kind === 'mix' || view.kind === 'share') {
-      parts.push(...mixGrid(box, box.right));
-    } else {
-      const stack = stackOf(rows, series, box, innerRight, view.measure);
-      stacks.set(view.measure, stack);
-      parts.push(...grid(box, box.right, stack.max, formatFor(view.measure)));
-    }
-    parts.push('</g>');
-  }
-
-  // Segments line up across measures: same period, same series, same order.
-  const [first] = stacks.values();
-  const top = box.top - 2;
-  const height = box.bottom - top + 32;
-  const slot = round(slots(rows.length, box.left, innerRight).width);
-  parts.push(
-    `<svg x="${box.left}" y="${top}" width="${visible}" height="${height}" viewBox="${innerRight - visible} ${top} ${visible} ${height}"${inner > visible ? ` data-scroll="${box.left}"` : ''}>`,
-    `<rect x="${box.left}" y="${top}" width="${inner}" height="${height}" fill="#fff" fill-opacity="0"/>`,
-    // The plot surface is dotted; the dots pan with the bars. Ids differ per layout.
-    `<defs><pattern id="aiusage-dots${layout.narrow ? '-narrow' : ''}" width="8" height="8" patternUnits="userSpaceOnUse"><circle cx="4" cy="4" r="0.8" fill="#000" fill-opacity="0.06"/></pattern></defs>`,
-    `<rect x="${box.left}" y="${box.top}" width="${inner}" height="${box.bottom - box.top}" fill="url(#aiusage-dots${layout.narrow ? '-narrow' : ''})"/>`,
-    // The header cards' as-of day; the page script places and shows it.
-    `<rect data-asof="${rows.map((row) => row.period).join(' ')}" data-left="${box.left}" data-slot="${slot}" x="${box.left}" y="${box.top}" width="${slot}" height="${box.bottom - box.top}" fill="${TOKEN.ink}" fill-opacity="0.08" opacity="0"/>`,
-    '<g data-layer="mix">',
-    ...mixBars(rows, box, innerRight),
-    '</g>',
-    ...spec.views.flatMap((view) =>
-      view.kind === 'share'
-        ? [
-            `<g data-layer="${view.of}">`,
-            ...shareBars(view.of === 'models' ? modelSeries : series, rows.length, box, innerRight),
-            '</g>',
-          ]
-        : [],
-    ),
-    '<g data-layer="bars">',
-  );
-  first?.segments.forEach((segment, index) => {
-    const shapes = [...stacks].map(([measure, stack]) => {
-      const one = stack.segments[index] ?? segment;
-      return { measure, y: round(one.y), height: round(one.height) };
-    });
-    if (shapes.every((shape) => shape.height === 0)) return;
-    const data = shapes.map((shape) => `data-${shape.measure}="${shape.y} ${shape.height}"`);
-    // An edged segment is drawn half a stroke narrower on each side, so every
-    // bar is the same width whether or not its colour needs an edge.
-    const fill = paint(segment.colour);
-    const inset = fill.includes('stroke') ? 0.375 : 0;
-    parts.push(
-      `<rect x="${round(segment.x + inset)}" y="${round(segment.y)}" width="${round(segment.width - 2 * inset)}" height="${round(segment.height)}" ${fill} ${data.join(' ')}/>`,
-    );
-  });
-  parts.push(
-    '</g>',
-    ...axisDates(rows, box, innerRight, true),
-    '</svg>',
-    baseline(box, box.right),
-    ...tabButtons(spec.views, box, layout.narrow),
-    '</g>',
-  );
-  return parts;
-}
-
-/** The tabs, right-aligned on the panel's title line, or in its place on a phone. */
-function tabButtons(views: readonly TabView[], box: Box, leftAligned: boolean): string[] {
-  const gap = 8;
-  const widths = views.map((view) => labelWidth(tabLabel(view)) * 0.9 + 26);
-  let x = leftAligned
-    ? box.left
-    : box.right - widths.reduce((sum, width) => sum + width + gap, -gap);
-  const parts: string[] = [];
-  views.forEach((view, index) => {
-    const width = round(widths[index] ?? 0);
-    parts.push(
-      `<g data-show="${layerOf(view)}" role="button" tabindex="0" aria-label="Show ${escapeXml(view.title.toLowerCase())}">`,
-      `<rect x="${round(x)}" y="${box.top - 30}" width="${width}" height="22" rx="11" fill="none" stroke="${TOKEN.rule}" stroke-width="1"/>`,
-      text(round(x + width / 2), box.top - 15, tabLabel(view), {
-        size: 11,
-        fill: TOKEN.muted,
-        anchor: 'middle',
-      }),
-      '</g>',
-    );
-    x += width + gap;
-  });
-  return parts;
-}
-
-function tabLabel(view: TabView): string {
-  if (view.kind === 'share') return view.tab;
-  return view.kind === 'mix' ? 'Mix' : view.measure === 'cost' ? 'Cost' : 'Tokens';
-}
-
 function panelBody(
-  spec: Exclude<PanelSpec, { kind: 'tabs' }>,
+  spec: PanelSpec,
   box: Box,
   rows: readonly ReportRow[],
   series: readonly Series[],
@@ -861,11 +547,7 @@ function panelTitleText(title: string, box: Box): string[] {
   ];
 }
 
-function panelTitle(
-  spec: Exclude<PanelSpec, { kind: 'tabs' }>,
-  box: Box,
-  narrow: boolean,
-): string[] {
+function panelTitle(spec: PanelSpec, box: Box, narrow: boolean): string[] {
   const parts = panelTitleText(spec.title, box);
 
   // The mix panel's series are the token classes, so its key sits with it rather
@@ -1248,34 +930,7 @@ function mixBars(rows: readonly ReportRow[], box: Box, right: number): string[] 
   return parts;
 }
 
-/** Each period's tokens as shares of the given series, stacked to 100%. */
-function shareBars(series: readonly Series[], count: number, box: Box, right: number): string[] {
-  const y = scaleOf(box, 100);
-  const { centre, width } = slots(count, box.left, right);
-  const barWidth = Math.max(2, Math.min(22, width * 0.62));
-  const parts: string[] = [];
-  for (let index = 0; index < count; index += 1) {
-    const total = series.reduce((sum, entry) => sum + (entry.tokens[index] ?? 0), 0);
-    if (total <= 0) continue;
-    let base = 0;
-    for (const entry of series) {
-      const share = ((entry.tokens[index] ?? 0) / total) * 100;
-      if (share <= 0) continue;
-      const top = y(base + share);
-      const bottom = y(base);
-      base += share;
-      parts.push(
-        `<rect x="${round(centre(index) - barWidth / 2)}" y="${round(top)}" width="${round(barWidth)}" height="${round(Math.max(0.6, bottom - top))}" ${paint(entry.colour)}/>`,
-      );
-    }
-  }
-  return parts;
-}
-
-/** Half the width of a 10.5px ISO date label, near enough to keep it in the plot. */
-const DATE_HALF_WIDTH = 30;
-
-function axisDates(rows: readonly ReportRow[], box: Box, right: number, clipped = false): string[] {
+function axisDates(rows: readonly ReportRow[], box: Box, right: number): string[] {
   if (rows.length === 0) return [];
   const { centre } = slots(rows.length, box.left, right);
   // Label at most one period per ~85px (about 8 across a full-width panel); a
@@ -1287,20 +942,15 @@ function axisDates(rows: readonly ReportRow[], box: Box, right: number, clipped 
   // only when the stride has not already put a label next to it. Drawing both
   // overprints two dates into an unreadable smear at the right edge.
   const labelLast = last % stride >= stride / 2;
-  // In the page's pane a date centred within half its width of the edge would
-  // be cut off, so it is left out there.
-  const fits = (index: number) =>
-    !clipped ||
-    (centre(index) - DATE_HALF_WIDTH >= box.left && centre(index) + DATE_HALF_WIDTH <= right);
   return rows.flatMap((row, index) => {
-    if (!((index % stride === 0 || (index === last && labelLast)) && fits(index))) return [];
-    const label = text(round(centre(index)), box.bottom + 18, row.period, {
-      size: 10.5,
-      fill: TOKEN.muted,
-      anchor: 'middle',
-    });
-    // The pane's script hides a date the panned view would cut in half.
-    return [clipped ? label.replace('<text ', '<text data-date ') : label];
+    if (!(index % stride === 0 || (index === last && labelLast))) return [];
+    return [
+      text(round(centre(index)), box.bottom + 18, row.period, {
+        size: 10.5,
+        fill: TOKEN.muted,
+        anchor: 'middle',
+      }),
+    ];
   });
 }
 
@@ -1394,17 +1044,6 @@ export function captionLines(
   return lines;
 }
 
-/**
- * The caption as plain text, for the page's collapsible provenance block. A
- * bare SVG draws its own copy, so a forwarded figure still carries it; the
- * page's figure leaves it to this block, which print opens.
- */
-export function figureCaption(report: PeriodReport, options: ChartOptions): string[] {
-  const rows = periodsOf(report);
-  const series = buildSeries(rows, breakdownsOf(options.series), options.includeCost);
-  return captionLines(report, options, series);
-}
-
 function layoutWidthFloor(requested: number, periods: number): number {
   const layout = layoutFor(requested);
   return layout.left + layout.rightMargin + periods * MIN_SLOT;
@@ -1470,7 +1109,7 @@ function wrap(line: string, budget: number): string[] {
   return lines;
 }
 
-export function periodNoun(report: PeriodReport, plural: boolean): string {
+function periodNoun(report: PeriodReport, plural: boolean): string {
   const noun = report.weekly ? 'Week' : report.monthly ? 'Month' : 'Day';
   return plural ? `${noun}s` : noun;
 }
@@ -1521,7 +1160,7 @@ function truncate(label: string, max: number): string {
   return label.length <= max ? label : `${label.slice(0, max - 1)}…`;
 }
 
-export function compactTokens(value: number): string {
+function compactTokens(value: number): string {
   const units: [number, string][] = [
     [1e9, 'B'],
     [1e6, 'M'],

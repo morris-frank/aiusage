@@ -520,27 +520,10 @@ describe('the local source and the figure', () => {
     expect(svg).not.toMatch(/>ccusage</);
   });
 
-  it('emits the figure on stdout, as HTML when asked', async () => {
-    // --print is the escape hatch: without it, --local defaults to a file.
-    const { cli, out } = await environment(
-      ['report', '--local', '--format', 'html', '--print', ...offline],
-      {},
-      { runCommand: ccusageRunner(CCUSAGE_PAYLOAD) },
-    );
-    expect(await run(cli)).toBe(0);
-    expect(out.join('\n').startsWith('<!doctype html>')).toBe(true);
-  });
-
   it('emits the figure on stdout by default when --no-local opts out of local fusion', async () => {
-    const { cli, out } = await environment([
-      'report',
-      '--format',
-      'html',
-      '--no-local',
-      ...offline,
-    ]);
+    const { cli, out } = await environment(['report', '--no-local', ...offline]);
     expect(await run(cli)).toBe(0);
-    expect(out.join('\n').startsWith('<!doctype html>')).toBe(true);
+    expect(out.join('\n').startsWith('<svg')).toBe(true);
   });
 
   it('implies --local for report, with a 90-day default window', async () => {
@@ -553,9 +536,9 @@ describe('the local source and the figure', () => {
     expect(out).toHaveLength(0);
     expect(written).toHaveLength(1);
     expect(written[0]?.path).toBe(
-      `/home/tester/work/2026-07-26-aiusage-report-2026-04-28-to-2026-07-26.html`,
+      `/home/tester/work/2026-07-26-aiusage-report-2026-04-28-to-2026-07-26.svg`,
     );
-    expect(written[0]?.content.startsWith('<!doctype html>')).toBe(true);
+    expect(written[0]?.content.startsWith('<svg')).toBe(true);
     expect(err.join('\n')).toContain('Wrote /home/tester/work/');
   });
 
@@ -594,7 +577,7 @@ describe('the local source and the figure', () => {
     );
     expect(await run(cli)).toBe(0);
     expect(written[0]?.path).toBe(
-      join(homedir(), 'reports/ai/2026-07-26-aiusage-report-2026-04-28-to-2026-07-26.html'),
+      join(homedir(), 'reports/ai/2026-07-26-aiusage-report-2026-04-28-to-2026-07-26.svg'),
     );
   });
 
@@ -604,17 +587,6 @@ describe('the local source and the figure', () => {
     // No runCommand injected: if --no-local did not work, this would try to
     // spawn a real ccusage process and fail the run.
     expect(out.join('\n').startsWith('<svg')).toBe(true);
-  });
-
-  it('honours an explicit --format svg for the --local default file', async () => {
-    const { cli, written } = await environment(
-      ['report', '--local', '--format', 'svg', ...offline],
-      {},
-      { runCommand: ccusageRunner(CCUSAGE_PAYLOAD) },
-    );
-    expect(await run(cli)).toBe(0);
-    expect(written[0]?.path.endsWith('.svg')).toBe(true);
-    expect(written[0]?.content.startsWith('<svg')).toBe(true);
   });
 
   it('--print overrides the --local default and goes back to stdout', async () => {
