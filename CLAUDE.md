@@ -152,3 +152,13 @@ GitHub release tagged `v<version>`; it re-runs CI's gate and publishes with prov
 - No machine-specific path, host or account appears outside a gitignored `.env`.
 - Assumptions that could not be verified are marked `UNRESOLVED` in the code and listed
   under "Known limits" in the README.
+
+## Shipping
+
+A change is done when it is released and running, not when the files are edited. Unless the
+user says otherwise, carry every change through without asking again: `mise run check`, commit
+to `main` and push. If the change alters the published package, bump `version` in
+`package.json` in that commit and publish a GitHub release tagged `v<version>`
+(`gh release create v<version> --generate-notes`); CI publishes to npm. The local install is
+this checkout, which the daily LaunchAgent rebuilds through `mise run report`, so pulling
+`main` is the update. Force-pushes and history rewrites still need explicit confirmation.
