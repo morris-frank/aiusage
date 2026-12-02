@@ -1,4 +1,4 @@
-<img src="brand/icon/icon-aiusage-on-obsidian-512.png" align="left" width="128" hspace="16" alt="aiusage icon">
+<img src="icons/icon.png" align="left" width="128" hspace="16" alt="aiusage icon">
 
 <h3>aiusage</h3>
 
