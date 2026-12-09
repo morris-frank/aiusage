@@ -220,7 +220,7 @@ export function renderReportSvg(report: PeriodReport, options: ChartOptions): st
 
   const withHeader = options.header !== false;
   const legendRows = Math.max(1, Math.ceil(series.length / layout.legendColumns));
-  const firstPanelTop = withHeader ? 150 : 54;
+  const firstPanelTop = withHeader ? 130 : 54;
   // The legend sits under the first row, the per-period plot it keys.
   let legendTop = firstPanelTop;
   const placed: { spec: PanelSpec; box: Box }[] = [];
@@ -453,14 +453,14 @@ function header(
   const { since, until } = report.meta.range;
 
   return [
-    text(margin, 64, titleOf(options), { size: 27, fill: TOKEN.eyebrow, weight: 300 }),
+    text(margin, 44, titleOf(options), { size: 27, fill: TOKEN.eyebrow, weight: 300 }),
     text(
       margin,
-      88,
+      68,
       `${since} to ${until} · ${total} across ${active} active ${periodNoun(report, active !== 1).toLowerCase()} · grouped ${report.meta.granularity} in ${report.meta.timezone}`,
       { size: 12.5, fill: TOKEN.muted },
     ),
-    `<line x1="${margin}" y1="100" x2="${width - margin}" y2="100" stroke="${TOKEN.eyebrow}" stroke-width="1"/>`,
+    `<line x1="${margin}" y1="80" x2="${width - margin}" y2="80" stroke="${TOKEN.eyebrow}" stroke-width="1"/>`,
   ];
 }
 
