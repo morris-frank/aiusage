@@ -5,10 +5,10 @@ on:
     branches: [main]
 jobs:
   check:
-    uses: Soilytix/.github/.github/workflows/ui-slop.yml@ui-slop-v1
+    uses: Soilytix/.github/.github/workflows/ui-slop.yml@ui-slop-v2
   review:
     if: github.event_name == 'pull_request'
-    uses: Soilytix/.github/.github/workflows/ui-slop-review.yml@ui-slop-v1
+    uses: Soilytix/.github/.github/workflows/ui-slop-review.yml@ui-slop-v2
     permissions:
       contents: read
       pull-requests: write
