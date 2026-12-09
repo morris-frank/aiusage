@@ -1,0 +1,16 @@
+name: ui-slop
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  check:
+    uses: Soilytix/.github/.github/workflows/ui-slop.yml@ui-slop-v1
+  review:
+    if: github.event_name == 'pull_request'
+    uses: Soilytix/.github/.github/workflows/ui-slop-review.yml@ui-slop-v1
+    permissions:
+      contents: read
+      pull-requests: write
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

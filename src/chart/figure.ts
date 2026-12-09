@@ -453,12 +453,6 @@ function header(
   const { since, until } = report.meta.range;
 
   return [
-    text(margin, 34, 'AIUSAGE REPORT', {
-      size: 10.5,
-      fill: TOKEN.eyebrow,
-      weight: 600,
-      letterSpacing: 1.6,
-    }),
     text(margin, 64, titleOf(options), { size: 27, fill: TOKEN.eyebrow, weight: 300 }),
     text(
       margin,
