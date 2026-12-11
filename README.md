@@ -90,6 +90,12 @@ only go up. Rows taken from the ledger carry `tags.source: "ccusage-ledger"` and
 `note` (surfaced as `tags.ledgerNote`) when it was restored by hand rather than written by
 a run.
 
+The same file keeps platform history past a platform's lookback (OpenRouter forgets after
+30 days). It is append-only per day: a day the platform still reports is superseded by
+each run's rows, a day it no longer reports keeps what the last run fetched. Such rows carry
+`tags.source: "platform-ledger"` and the `platform-ledger-used` notice; a failed run
+supersedes nothing.
+
 ccusage collection deliberately uses `daily` rather than `session`: `session` also exposes
 which project a session ran in, but its bucketing is coarser (a session's tokens land
 entirely on its last-activity day). Measured on one machine, that shifted a 27-day

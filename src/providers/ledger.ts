@@ -23,7 +23,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { dayKey, zonedDayEnd, zonedDayStart } from '../dates.js';
-import type { Diagnostic, UsageRecord } from '../types.js';
+import type { Diagnostic, ProviderResult, UsageRecord } from '../types.js';
 import type { CollectContext } from './types.js';
 
 type LedgerRow = {
@@ -40,7 +40,11 @@ type LedgerRow = {
   note?: string;
 };
 
-type LedgerFile = { version: 1; rows: LedgerRow[] };
+/**
+ * `platform` holds whole platform records, for a platform whose API forgets
+ * (OpenRouter keeps 30 days). Absent in a ledger written before it existed.
+ */
+type LedgerFile = { version: 1; rows: LedgerRow[]; platform?: UsageRecord[] };
 
 export async function mergeWithLedger(
   path: string,
@@ -97,7 +101,10 @@ export async function mergeWithLedger(
 
   const diagnostics: Diagnostic[] = [];
   try {
-    await write(path, { version: 1, rows: [...rows.values()] });
+    // Re-read just before writing: the platform history is written by the same
+    // process after collection, and must never be dropped by a local write.
+    const current = await read(path).catch(() => ledger);
+    await write(path, { ...current, version: 1, rows: [...rows.values()] });
   } catch (error) {
     diagnostics.push({
       provider: 'ccusage',
@@ -144,7 +151,75 @@ async function read(path: string): Promise<LedgerFile> {
   if (parsed.version !== 1 || !Array.isArray(parsed.rows)) {
     throw new Error('not a version 1 ledger');
   }
-  return { version: 1, rows: parsed.rows };
+  return {
+    version: 1,
+    rows: parsed.rows,
+    ...(Array.isArray(parsed.platform) ? { platform: parsed.platform } : {}),
+  };
+}
+
+/**
+ * Append-only history for a platform whose API forgets. A day the platform
+ * still answers for (`coveredFrom` on) is superseded wholesale by this run's
+ * rows, because a re-fetch restates the day; a day it no longer answers for
+ * keeps what an earlier run stored. A failed run supersedes nothing.
+ */
+export async function keepPlatformHistory(
+  path: string,
+  result: ProviderResult,
+  coveredFrom: string,
+  window: { start: string; end: string },
+): Promise<Diagnostic[]> {
+  const provider = result.provider;
+  let ledger: LedgerFile;
+  try {
+    ledger = await read(path);
+  } catch (error) {
+    return [
+      {
+        provider,
+        level: 'warning',
+        code: 'platform-ledger-unreadable',
+        message: `The ledger could not be read (${error instanceof Error ? error.message : String(error)}); rows older than the platform's lookback are missing from this report.`,
+      },
+    ];
+  }
+
+  const stored = ledger.platform ?? [];
+  const mine = stored.filter((record) => record.provider === provider);
+  const kept = mine.filter(
+    (record) =>
+      record.bucketStart < coveredFrom &&
+      record.bucketStart >= window.start &&
+      record.bucketStart < window.end,
+  );
+  const diagnostics: Diagnostic[] = [];
+  if (result.status !== 'error') {
+    const others = stored.filter((record) => record.provider !== provider);
+    const older = mine.filter((record) => record.bucketStart < coveredFrom);
+    try {
+      await write(path, { ...ledger, platform: [...others, ...older, ...result.records] });
+    } catch (error) {
+      diagnostics.push({
+        provider,
+        level: 'warning',
+        code: 'platform-ledger-unwritable',
+        message: `The ledger could not be updated (${error instanceof Error ? error.message : String(error)}); this run's rows are lost once they pass the platform's lookback.`,
+      });
+    }
+  }
+  if (kept.length > 0) {
+    result.records.push(
+      ...kept.map((record) => ({ ...record, tags: { ...record.tags, source: 'platform-ledger' } })),
+    );
+    diagnostics.push({
+      provider,
+      level: 'info',
+      code: 'platform-ledger-used',
+      message: `${kept.length} row(s) before ${coveredFrom.slice(0, 10)} come from the ledger: the platform no longer reports those days, so they are as an earlier run fetched them.`,
+    });
+  }
+  return diagnostics;
 }
 
 /** Written beside itself and renamed, so a crash never leaves half a ledger. */

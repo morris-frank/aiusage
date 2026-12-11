@@ -20,6 +20,7 @@ import { HttpClient } from './http.js';
 import type { CommandRunner } from './providers/ccusage.js';
 import { localOverlapDiagnostic } from './providers/ccusage.js';
 import { createProviders, DECLARED_CAPABILITIES } from './providers/index.js';
+import { keepPlatformHistory } from './providers/ledger.js';
 import type { CollectContext } from './providers/types.js';
 import {
   type DateRange,
@@ -93,10 +94,40 @@ export async function collectUsage(options: CollectOptions): Promise<Collection>
     results.push(found ?? skippedResult(id, configured.has(id)));
   }
 
+  if (options.config.localLedger !== null) {
+    await keepForgottenDays(results, options.config.localLedger, options.range, now);
+  }
   removeBilledLocalUsage(results, options.config.localBilledVia, now);
   attributeBilledAgents(results, options.config.localBilledVia);
   warnAboutLocalOverlap(results);
   return { results, diagnostics: results.flatMap((result) => result.diagnostics) };
+}
+
+/**
+ * A platform with a bounded lookback (OpenRouter: 30 days) forgets its oldest
+ * day every day; the ledger keeps what earlier runs fetched, so the report's
+ * history only grows. Run after collection, one platform at a time, because
+ * they share one ledger file.
+ */
+async function keepForgottenDays(
+  results: readonly ProviderResult[],
+  path: string,
+  range: DateRange,
+  now: Date,
+): Promise<void> {
+  for (const result of results) {
+    const lookback = result.capabilities.maxLookbackDays;
+    if (isLocalProvider(result.provider) || result.status === 'skipped' || lookback === null) {
+      continue;
+    }
+    const coveredFrom = dayStartUtc(addDays(toDateString(now), -lookback)).toISOString();
+    const window = {
+      start: dayStartUtc(range.since).toISOString(),
+      end: dayStartUtc(addDays(range.until, 1)).toISOString(),
+    };
+    const diagnostics = await keepPlatformHistory(path, result, coveredFrom, window);
+    result.diagnostics.push(...diagnostics);
+  }
 }
 
 /**
@@ -122,12 +153,17 @@ function removeBilledLocalUsage(
     const billed = results.find((result) => result.provider === platform);
     if (!billed || billed.records.length === 0) return true;
     const lookback = billed.capabilities.maxLookbackDays;
-    if (
-      lookback !== null &&
-      record.bucketStart < dayStartUtc(addDays(toDateString(now), -lookback)).toISOString()
-    ) {
-      return true;
-    }
+    // The platform covers from its lookback, or from the oldest day the ledger
+    // kept for it, whichever is earlier; before that, local rows are all there is.
+    const kept = billed.records.filter((r) => r.tags.source === 'platform-ledger');
+    const coveredFrom =
+      lookback === null
+        ? ''
+        : kept.reduce(
+            (first, r) => (r.bucketStart < first ? r.bucketStart : first),
+            dayStartUtc(addDays(toDateString(now), -lookback)).toISOString(),
+          );
+    if (record.bucketStart < coveredFrom) return true;
     const { input, output, cacheCreation, cacheRead } = record.tokens;
     const tokens = (removed.get(agent)?.tokens ?? 0) + input + output + cacheCreation + cacheRead;
     removed.set(agent, { platform, tokens });
