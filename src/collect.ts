@@ -50,6 +50,13 @@ export type CollectOptions = {
   local?: LocalSourceConfig | null;
   /** Injected process runner for the local source, so tests spawn nothing. */
   localRunner?: CommandRunner;
+  /**
+   * Platforms are asked from this day at the earliest; local rows still cover
+   * the whole range. Set when the ledger stretches the window back years (a
+   * ChatGPT backfill) further than platform usage APIs answer: OpenAI refuses
+   * anything past a year (HTTP 400, 2026-12-13).
+   */
+  platformSince?: string;
 };
 
 export type Collection = {
@@ -85,7 +92,24 @@ export async function collectUsage(options: CollectOptions): Promise<Collection>
     options.local ?? null,
     options.localRunner,
   ).filter((provider) => requested.has(provider.id));
-  const collected = await Promise.all(providers.map((provider) => provider.collect(context)));
+  const platformSince = options.platformSince;
+  const platformRange =
+    platformSince && platformSince > options.range.since
+      ? { since: platformSince, until: options.range.until }
+      : null;
+  const collected = await Promise.all(
+    providers.map(async (provider) => {
+      if (!platformRange || isLocalProvider(provider.id)) return provider.collect(context);
+      const result = await provider.collect({ ...context, range: platformRange });
+      result.diagnostics.push({
+        provider: provider.id,
+        level: 'info',
+        code: 'lookback-truncated',
+        message: `${PROVIDER_LABELS[provider.id]} was asked for usage from ${platformRange.since} only; before that the window holds local rows alone, and its usage there is unknown, not zero.`,
+      });
+      return result;
+    }),
+  );
 
   const results: ProviderResult[] = [];
   for (const id of PROVIDER_IDS) {

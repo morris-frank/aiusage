@@ -26,6 +26,7 @@ import { collectUsage, createHttpClient } from './collect.js';
 import { type ConfigError, loadConfig, type RuntimeConfig } from './config.js';
 import { applyCosts, type CostingResult } from './cost.js';
 import {
+  addDays,
   DateInputError,
   defaultRange,
   isValidTimeZone,
@@ -53,6 +54,9 @@ import {
 } from './report.js';
 import { type DateRange, type Granularity, PROVIDER_IDS, type ProviderId } from './types.js';
 import { VERSION } from './version.js';
+
+/** How far back a usage API answers at most: OpenAI's limit, one year (2026-12-13). */
+const PLATFORM_LOOKBACK_DAYS = 365;
 
 const COMMANDS = [
   'daily',
@@ -207,9 +211,17 @@ export async function run(environment: CliEnvironment): Promise<number> {
     return 2;
   }
 
+  let platformSince: string | undefined;
   if (options.fromFirstDay && options.local && config.localLedger !== null) {
     const first = await firstLedgerDay(config.localLedger, options.timeZone);
     if (first !== null && first < options.range.since) options.range.since = first;
+    // Platforms are asked no further back than the ledger reached before the
+    // ChatGPT backfill (scripts/backfill-chatgpt.mjs), and a year at most: years
+    // back, OpenAI refuses (HTTP 400) and Anthropic rate-limits (429) (2026-12-13).
+    const yearAgo = addDays(toDateString(environment.now), -PLATFORM_LOOKBACK_DAYS);
+    const recorded = await firstLedgerDay(config.localLedger, options.timeZone, 'chatgpt');
+    const floor = recorded !== null && recorded > yearAgo ? recorded : yearAgo;
+    if (options.range.since < floor) platformSince = floor;
   }
 
   const http = createHttpClient(config);
@@ -230,6 +242,7 @@ export async function run(environment: CliEnvironment): Promise<number> {
         }
       : null,
     ...(environment.runCommand ? { localRunner: environment.runCommand } : {}),
+    ...(platformSince ? { platformSince } : {}),
   });
 
   const { priceBook, diagnostics: pricingDiagnostics } = options.includeCost

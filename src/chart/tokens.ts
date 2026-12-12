@@ -158,6 +158,7 @@ const CANONICAL_NAMES: Record<string, string> = {
   gemini: 'Gemini',
   claude: 'Claude Code',
   codex: 'Codex',
+  chatgpt: 'ChatGPT',
   opencode: 'OpenCode',
   amp: 'Amp',
   copilot: 'Copilot',
@@ -191,7 +192,7 @@ export function vendorOf(name: string): VendorId {
   if (/^claude$|claude[-\s]code/.test(key)) return 'claudecode';
   if (/(^|[/\s[])claude/.test(key)) return 'claude';
   if (/(^|[/\s[])anthropic/.test(key)) return 'anthropic';
-  if (/(^|[/\s[])(openai|gpt-|codex|o[134]-)/.test(key)) return 'openai';
+  if (/(^|[/\s[])(openai|chatgpt|gpt-|codex|o[134]-)/.test(key)) return 'openai';
   if (/(^|[/\s[])antigravity/.test(key)) return 'antigravity';
   if (/(^|[/\s[])(vertex|gcp|google[-\s]cloud)/.test(key)) return 'googlecloud';
   if (/(^|[/\s[])gemini/.test(key)) return 'gemini';

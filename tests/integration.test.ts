@@ -560,6 +560,29 @@ describe('the whole pipeline over every source', () => {
     expect(costing.records.some((record) => record.provider === 'anthropic')).toBe(true);
   });
 
+  it('asks platforms only from platformSince, since their APIs refuse older days, and says so', async () => {
+    const { http, fetch } = stubClient(ROUTES);
+    const collection = await collectUsage({
+      config: CONFIG,
+      range: RANGE,
+      timeZone: 'UTC',
+      http,
+      now: NOW,
+      platformSince: '2026-07-25',
+    });
+
+    const since = Date.parse('2026-07-25T00:00:00Z') / 1000;
+    const openai = fetch.calls.filter((url) =>
+      url.includes('api.openai.com/v1/organization/usage'),
+    );
+    expect(openai.length).toBeGreaterThan(0);
+    expect(
+      openai.every((url) => Number(new URL(url).searchParams.get('start_time')) >= since),
+    ).toBe(true);
+    const openaiResult = collection.results.find((result) => result.provider === 'openai');
+    expect(openaiResult?.diagnostics.some((d) => d.code === 'lookback-truncated')).toBe(true);
+  });
+
   it('restricts the run when asked for one platform', async () => {
     const { http } = stubClient(ROUTES);
     const collection = await collectUsage({

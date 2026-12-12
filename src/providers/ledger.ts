@@ -127,11 +127,16 @@ export async function mergeWithLedger(
 /**
  * The first day the ledger holds, in `timeZone`; null when it is empty or
  * unreadable. `report` starts there by default, so the figure shows all the
- * local history kept rather than a trailing window of it.
+ * local history kept rather than a trailing window of it. `exceptAgent`
+ * leaves one agent's rows out (a ChatGPT backfill reaching years back).
  */
-export async function firstLedgerDay(path: string, timeZone: string): Promise<string | null> {
+export async function firstLedgerDay(
+  path: string,
+  timeZone: string,
+  exceptAgent: string | null = null,
+): Promise<string | null> {
   const rows = await read(path).then(
-    (ledger) => ledger.rows,
+    (ledger) => ledger.rows.filter((row) => row.agent !== exceptAgent),
     () => [],
   );
   let first: string | null = null;
