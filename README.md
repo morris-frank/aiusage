@@ -52,8 +52,21 @@ for your own credentials.
 | Cache tokens reported | no | read + write | read + 5m/1h write | read + write |
 | Request counts | yes | yes | no | no |
 | Sub-daily (hourly) buckets | no | yes | yes | no |
-| Lookback | 30 days | unlimited | unlimited | as far as the logs go |
+| Lookback | 365 days (Analytics API); 30 with `/activity` | unlimited | unlimited | as far as the logs go |
 | Live unit prices | `/api/v1/models` | LiteLLM table | LiteLLM table | ccusage's own |
+
+**Where OpenRouter usage is read from.** With a management key, each workspace is read by
+default with one [Analytics API](https://openrouter.ai/docs/api/api-reference/analytics/query-analytics-data)
+query (`AIUSAGE_OPENROUTER_SOURCE=analytics`): a year deep, by day × model × key, in a
+handful of calls a run. Keys come back by name and are matched to their hashes through
+`/api/v1/keys`; a deleted key keeps its name (`tags.apiKeyIdSource: "key-name"`). What it
+cannot give is the serving-provider split, so `AIUSAGE_OPENROUTER_SOURCE=activity` reads
+`/api/v1/activity` per key instead, 30 days deep. A workspace whose analytics query fails
+falls back to `/activity` with an `analytics-unavailable` notice. For anything the report
+does not ask, `aiusage openrouter-analytics meta` lists every metric and dimension and
+`aiusage openrouter-analytics '<query JSON>'` sends any query body, once per management key.
+Spend there is `total_usage` = credits + BYOK; the report's OpenRouter cost is credits only,
+because BYOK spend is billed by the upstream platform (`extras.byokCostMicros`).
 
 **Several OpenRouter workspaces.** An OpenRouter management key is scoped to one
 workspace, so the credential is a *list*: set `OPENROUTER_MANAGEMENT_KEY_<LABEL>` once per
@@ -90,8 +103,8 @@ only go up. Rows taken from the ledger carry `tags.source: "ccusage-ledger"` and
 `note` (surfaced as `tags.ledgerNote`) when it was restored by hand rather than written by
 a run.
 
-The same file keeps platform history past a platform's lookback (OpenRouter forgets after
-30 days). It is append-only per day: a day the platform still reports is superseded by
+The same file keeps platform history past a platform's lookback (OpenRouter's Analytics
+API after a year, `/activity` after 30 days). It is append-only per day: a day the platform still reports is superseded by
 each run's rows, a day it no longer reports keeps what the last run fetched. Such rows carry
 `tags.source: "platform-ledger"` and the `platform-ledger-used` notice; a failed run
 supersedes nothing.
@@ -398,7 +411,8 @@ npm pack --dry-run
   is absent from every total here rather than reported as unknown.
 - OpenAI: only *completions* usage is collected; other products' cost lands in
   `unattributedCost` or is allocated across completions (flagged per run).
-- OpenRouter: no cache-token split, 30-day lookback, and account attribution is derived
+- OpenRouter: no cache-token split, a 365-day lookback (30 with `/activity`, which alone
+  splits by serving provider), and account attribution is derived
   from key ownership (`tags.accountAttribution: "key-creator"`) because OpenRouter does not
   attribute an activity row to the member who made the request.
 - `--local` can double-count: local agent rows and a platform's rows may describe the same

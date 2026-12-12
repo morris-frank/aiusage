@@ -35,6 +35,7 @@ import {
 import { loadPriceBook, type PriceBook } from './pricing/index.js';
 import type { CommandRunner } from './providers/ccusage.js';
 import { firstLedgerDay } from './providers/ledger.js';
+import { queryOpenRouterAnalytics } from './providers/openrouter.js';
 import {
   type RenderOptions,
   renderDimensionReport,
@@ -87,6 +88,10 @@ USAGE
   aiusage agents [options]           usage grouped by agent (with --local)
   aiusage providers                  what each configured source can answer
   aiusage pricing [--model <id>]     unit prices, with their source
+  aiusage openrouter-analytics meta|<query JSON>
+                                     OpenRouter's Analytics API as published, per
+                                     management key: its metrics and dimensions,
+                                     or any query body (POST /analytics/query)
   aiusage report [--out <file>]      the report figure (SVG; --json for its data);
                                       starts at the local ledger's first day
                                       (90 days without one), --local implied,
@@ -128,6 +133,9 @@ CREDENTIALS (environment; a platform without them is skipped, not zeroed)
 OTHER ENVIRONMENT
   AIUSAGE_REPORT_DIR   directory the report figure is saved to (default: the
                        working directory); a leading ~/ is expanded
+  AIUSAGE_OPENROUTER_SOURCE   analytics (default: one query per workspace, a
+                       year deep) or activity (one call per key, 30 days,
+                       split by serving provider)
 
 EXIT CODES
   0 success · 1 a platform failed · 2 bad invocation`;
@@ -177,6 +185,7 @@ export type CliEnvironment = {
 };
 
 export async function run(environment: CliEnvironment): Promise<number> {
+  if (environment.argv[0] === 'openrouter-analytics') return runOpenRouterAnalytics(environment);
   let options: ParsedOptions;
   try {
     const parsed = parseCli(environment);
@@ -256,6 +265,39 @@ export async function run(environment: CliEnvironment): Promise<number> {
 
   emit(environment, options, config, collection, costing, reportOptions, renderOptions, priceBook);
   return collection.results.some((result) => result.status === 'error') ? 1 : 0;
+}
+
+/** `aiusage openrouter-analytics meta|<query JSON>`: the Analytics API, unfiltered. */
+async function runOpenRouterAnalytics(environment: CliEnvironment): Promise<number> {
+  const argument = environment.argv[1];
+  let request: 'meta' | Record<string, unknown>;
+  try {
+    if (argument === undefined) throw new UsageError('Expected "meta" or a query body as JSON.');
+    request = argument === 'meta' ? 'meta' : (JSON.parse(argument) as Record<string, unknown>);
+    if (request !== 'meta' && (typeof request !== 'object' || request === null)) {
+      throw new UsageError('The query body must be a JSON object.');
+    }
+  } catch (error) {
+    environment.stderr(`${(error as Error).message}\n\nRun \`aiusage --help\`.`);
+    return 2;
+  }
+  let config: RuntimeConfig;
+  try {
+    config = loadConfig(environment.env);
+  } catch (error) {
+    environment.stderr((error as ConfigError).message);
+    return 2;
+  }
+  const credentials = config.credentials.openrouter;
+  if (!credentials?.keys.some((key) => key.declaredKind === 'management')) {
+    environment.stderr(
+      'Set OPENROUTER_MANAGEMENT_KEY[_<LABEL>]: the Analytics API needs a management key.',
+    );
+    return 2;
+  }
+  const answers = await queryOpenRouterAnalytics(createHttpClient(config), credentials, request);
+  environment.stdout(JSON.stringify(answers, null, 2));
+  return answers.some((answer) => answer.error !== null) ? 1 : 0;
 }
 
 function costOf(

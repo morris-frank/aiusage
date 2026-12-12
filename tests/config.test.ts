@@ -7,6 +7,17 @@ import { loadConfig } from '../src/config.js';
  * that list wrong either loses a workspace or counts one twice.
  */
 describe('OpenRouter credentials', () => {
+  it('reads workspaces through the Analytics API unless told to use /activity, and rejects anything else', () => {
+    const key = { OPENROUTER_MANAGEMENT_KEY: 'sk-or-v1-management' };
+    expect(loadConfig(key).credentials.openrouter?.source).toBe('analytics');
+    expect(
+      loadConfig({ ...key, AIUSAGE_OPENROUTER_SOURCE: 'Activity' }).credentials.openrouter?.source,
+    ).toBe('activity');
+    expect(() => loadConfig({ ...key, AIUSAGE_OPENROUTER_SOURCE: 'both' })).toThrow(
+      /AIUSAGE_OPENROUTER_SOURCE/,
+    );
+  });
+
   it('is absent, not empty, when nothing is set', () => {
     expect(loadConfig({}).credentials.openrouter).toBeNull();
   });

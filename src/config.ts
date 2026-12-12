@@ -41,7 +41,16 @@ export type OpenRouterKey = {
  */
 export type OpenRouterCredentials = {
   keys: OpenRouterKey[];
+  /**
+   * Where a management key's workspace usage is read from, from
+   * `AIUSAGE_OPENROUTER_SOURCE`: `analytics` (one Analytics API query per
+   * workspace, about a year deep) or `activity` (one `/activity` call per key,
+   * 30 days, split by serving provider). Absent means `activity`.
+   */
+  source?: OpenRouterSource;
 };
+
+export type OpenRouterSource = 'analytics' | 'activity';
 
 export type OpenAIKey = {
   /** `OPENAI_ADMIN_KEY_ACME` → `acme`; the bare `OPENAI_ADMIN_KEY` → `default`. */
@@ -286,13 +295,23 @@ function parseOpenAIKeys(env: NodeJS.ProcessEnv): OpenAIKey[] {
   return keys;
 }
 
+/** `AIUSAGE_OPENROUTER_SOURCE`; analytics by default, being a handful of calls a run. */
+function openrouterSource(value: string | undefined): OpenRouterSource {
+  const text = trimmed(value)?.toLowerCase() ?? 'analytics';
+  if (text === 'analytics' || text === 'activity') return text;
+  throw new ConfigError(`AIUSAGE_OPENROUTER_SOURCE must be analytics or activity, got "${text}"`);
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig {
   const openrouterKeys = parseOpenRouterKeys(env);
   const openaiKeys = parseOpenAIKeys(env);
   const anthropicAdminKey = trimmed(env.ANTHROPIC_ADMIN_KEY);
 
   const credentials: Credentials = {
-    openrouter: openrouterKeys.length > 0 ? { keys: openrouterKeys } : null,
+    openrouter:
+      openrouterKeys.length > 0
+        ? { keys: openrouterKeys, source: openrouterSource(env.AIUSAGE_OPENROUTER_SOURCE) }
+        : null,
     openai: openaiKeys.length > 0 ? { keys: openaiKeys } : null,
     anthropic: anthropicAdminKey ? { adminKey: anthropicAdminKey } : null,
   };

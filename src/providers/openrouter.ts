@@ -4,6 +4,9 @@
  * Usage comes from `GET /api/v1/activity`, which returns one row per
  * (UTC date × model × serving provider) with token counts, request counts and
  * the credits actually spent — so OpenRouter cost is *reported*, never derived.
+ * With `source: 'analytics'` a management key's workspace is read instead from
+ * the Analytics API: one query per workspace, a year deep, by day × model ×
+ * key, at the cost of the serving-provider split.
  *
  * Two credential tiers, and the difference is visible in the returned
  * capabilities rather than papered over:
@@ -31,7 +34,7 @@
 import { mapWithConcurrency } from '../concurrency.js';
 import type { OpenRouterCredentials, OpenRouterKey } from '../config.js';
 import { addDays, dayEndUtc, dayStartUtc, toDateString } from '../dates.js';
-import { HttpError } from '../http.js';
+import { type HttpClient, HttpError } from '../http.js';
 import { microsToUsd, usdToMicros } from '../money.js';
 import type {
   Diagnostic,
@@ -66,6 +69,37 @@ type ActivityRow = {
 };
 
 type ActivityResponse = { data?: ActivityRow[] };
+
+/**
+ * `POST /api/v1/analytics/query` reaches back about a year (reference read
+ * 2026-12-12: "up to 365 days for most queries"), needs a management key, and
+ * with `credits_usage`/`byok_usage` allows two dimensions at day grain: model
+ * and key, not the serving provider. Counts may come back as strings.
+ */
+export const OPENROUTER_ANALYTICS_LOOKBACK_DAYS = 365;
+
+const ANALYTICS_METRICS = [
+  'credits_usage',
+  'byok_usage',
+  'tokens_prompt',
+  'tokens_completion',
+  'reasoning_tokens',
+  'request_count',
+] as const;
+
+type AnalyticsRow = {
+  date__day?: string;
+  /** The model's permaslug (`anthropic/claude-4.5-haiku-20251001`), or `""`. */
+  model?: string | null;
+  /** The key's *name*, not its hash (observed 2026-12-12). */
+  api_key_id?: string | null;
+} & Partial<Record<(typeof ANALYTICS_METRICS)[number], number | string | null>>;
+
+type AnalyticsResponse = {
+  data?: { data?: AnalyticsRow[]; metadata?: { truncated?: boolean } };
+};
+
+type ModelsResponse = { data?: { id?: string; canonical_slug?: string }[] };
 
 type KeyRow = {
   hash?: string;
@@ -150,8 +184,6 @@ async function collect(
     );
   }
 
-  warnAboutLookback(context, diagnostics);
-
   const probes = await mapWithConcurrency(credentials.keys, context.concurrency, (credential) =>
     probeKey(context, credential),
   );
@@ -178,26 +210,35 @@ async function collect(
   const enumerated = await enumerateKeys(context, usable, diagnostics);
   const workspaceNames = nameWorkspacesFromLabels(usable, enumerated);
 
-  const perKey = await mapWithConcurrency(enumerated, context.concurrency, (entry) =>
-    collectKeyActivity(context, entry, workspaceNames),
-  );
-
-  // One unfiltered read per workspace: two management keys scoped to the same
-  // workspace would otherwise add its total twice.
+  // One read per workspace: two management keys scoped to the same workspace
+  // would otherwise add its total twice.
   const workspaces = new Map<string, Probed>();
   for (const probe of usable) {
     if (probe.kind !== 'management') continue;
     const scope = workspaceScope(probe);
     if (!workspaces.has(scope)) workspaces.set(scope, probe);
   }
+
+  const analytics =
+    credentials.source === 'analytics' && workspaces.size > 0
+      ? await collectAnalytics(context, workspaces, enumerated, workspaceNames)
+      : { byScope: new Map<string, Outcome>(), diagnostics: [] };
+  diagnostics.push(...analytics.diagnostics);
+  const byActivity = enumerated.filter(
+    (entry) => !analytics.byScope.has(workspaceScope(entry.via)),
+  );
+
+  const perKey = await mapWithConcurrency(byActivity, context.concurrency, (entry) =>
+    collectKeyActivity(context, entry, workspaceNames),
+  );
   const keyed = new Map<string, UsageRecord[]>();
-  enumerated.forEach((entry, index) => {
+  byActivity.forEach((entry, index) => {
     // A management key is scoped to one workspace, so every key it listed is in it.
     const scope = workspaceScope(entry.via);
     keyed.set(scope, [...(keyed.get(scope) ?? []), ...(perKey[index]?.records ?? [])]);
   });
   const remainders = await mapWithConcurrency(
-    [...workspaces.entries()],
+    [...workspaces.entries()].filter(([scope]) => !analytics.byScope.has(scope)),
     context.concurrency,
     ([scope, probe]) =>
       collectWorkspaceRemainder(context, probe, keyed.get(scope) ?? [], workspaceNames),
@@ -228,14 +269,25 @@ async function collect(
     collectUnscoped(context, probe),
   );
 
+  // The run reaches as far back as its shallowest source. Analytics rows older
+  // than that are dropped rather than kept: the ledger holds those days for the
+  // activity-read keys, and keeping both would count the analytics ones twice.
+  const lookbackDays = warnAboutLookback(
+    context,
+    diagnostics,
+    workspaces.size > analytics.byScope.size || standalone.length > 0,
+  );
+  const coveredFrom = dayStartUtc(addDays(toDateString(context.now), -lookbackDays)).toISOString();
+
   const records: UsageRecord[] = [];
-  for (const outcome of [...perKey, ...remainders, ...unscoped]) {
-    records.push(...outcome.records);
+  for (const outcome of [...analytics.byScope.values(), ...perKey, ...remainders, ...unscoped]) {
+    records.push(...outcome.records.filter((record) => record.bucketStart >= coveredFrom));
     diagnostics.push(...outcome.diagnostics);
   }
 
   const capabilities: ProviderCapabilities = {
     ...DECLARED,
+    maxLookbackDays: lookbackDays,
     splitByApiKey: records.some((record) => record.apiKey !== null),
     splitByAccount: enumerated.some((entry) => entry.row.creator_user_id),
     splitByWorkspace: records.some((record) => record.workspace !== null),
@@ -249,14 +301,21 @@ async function collect(
   return result(status, capabilities, records, diagnostics);
 }
 
-function warnAboutLookback(context: CollectContext, diagnostics: Diagnostic[]): void {
-  const earliest = addDays(toDateString(context.now), -OPENROUTER_LOOKBACK_DAYS);
+/** Warns about what the run cannot reach, and returns how many days it can. */
+function warnAboutLookback(
+  context: CollectContext,
+  diagnostics: Diagnostic[],
+  activityUsed: boolean,
+): number {
+  const days = activityUsed ? OPENROUTER_LOOKBACK_DAYS : OPENROUTER_ANALYTICS_LOOKBACK_DAYS;
+  const source = activityUsed ? '/activity' : 'The Analytics API';
+  const earliest = addDays(toDateString(context.now), -days);
   if (context.range.since < earliest) {
     diagnostics.push({
       provider: 'openrouter',
       level: 'warning',
       code: 'lookback-truncated',
-      message: `OpenRouter /activity only covers the last ${OPENROUTER_LOOKBACK_DAYS} completed UTC days; rows before ${earliest} are not available.`,
+      message: `${source} only covers the last ${days} completed UTC days of OpenRouter usage; rows before ${earliest} are not available.`,
     });
   }
   if (context.timeZone !== 'UTC') {
@@ -267,6 +326,7 @@ function warnAboutLookback(context: CollectContext, diagnostics: Diagnostic[]): 
       message: `OpenRouter reports whole UTC days only, so rows are grouped by UTC day even though --timezone ${context.timeZone} was requested.`,
     });
   }
+  return days;
 }
 
 async function probeKey(
@@ -439,6 +499,217 @@ function nameWorkspacesFromLabels(
 }
 
 type Outcome = { records: UsageRecord[]; diagnostics: Diagnostic[] };
+
+/**
+ * One Analytics API query per workspace, by day × model × key. A workspace
+ * whose query fails is left out of `byScope`, and the caller reads it through
+ * `/activity` instead: a failed source falls back, it never reports zero.
+ */
+async function collectAnalytics(
+  context: CollectContext,
+  workspaces: Map<string, Probed>,
+  enumerated: readonly Enumerated[],
+  workspaceNames: Map<string, string>,
+): Promise<{ byScope: Map<string, Outcome>; diagnostics: Diagnostic[] }> {
+  const diagnostics: Diagnostic[] = [];
+  const byScope = new Map<string, Outcome>();
+  const today = toDateString(context.now);
+  const oldest = addDays(today, -OPENROUTER_ANALYTICS_LOOKBACK_DAYS);
+  const since = context.range.since > oldest ? context.range.since : oldest;
+  const timeRange = {
+    start: dayStartUtc(since).toISOString(),
+    end: dayStartUtc(addDays(context.range.until, 1)).toISOString(),
+  };
+
+  const slugs = await modelSlugs(context, diagnostics);
+  const answers = await mapWithConcurrency(
+    [...workspaces.entries()],
+    context.concurrency,
+    async ([scope, probe]) => {
+      try {
+        const response = await context.http.json<AnalyticsResponse>(`${BASE_URL}/analytics/query`, {
+          headers: authHeaders(probe.credential.secret),
+          body: {
+            metrics: ANALYTICS_METRICS,
+            dimensions: ['model', 'api_key_id'],
+            granularity: 'day',
+            time_range: timeRange,
+            // The API caps a page at 10,000 rows (observed 2026-12-12); a truncated
+            // answer falls back to /activity rather than undercounting.
+            limit: 10_000,
+          },
+        });
+        if (response.data?.metadata?.truncated) throw new Error('the result was truncated');
+        return { scope, probe, rows: response.data?.data ?? [], error: null };
+      } catch (error) {
+        return { scope, probe, rows: [], error };
+      }
+    },
+  );
+
+  for (const { scope, probe, rows, error } of answers) {
+    if (error !== null) {
+      diagnostics.push({
+        provider: 'openrouter',
+        level: 'info',
+        code: 'analytics-unavailable',
+        message: `The Analytics API could not be read for "${probe.credential.label}" (${describe(error)}); its workspace is read through /activity instead, 30 days deep.`,
+      });
+      continue;
+    }
+    const keys = keysByName(enumerated.filter((entry) => workspaceScope(entry.via) === scope));
+    byScope.set(scope, analyticsOutcome(rows, context, keys, slugs, probe, workspaceNames));
+  }
+  return { byScope, diagnostics };
+}
+
+function analyticsOutcome(
+  rows: readonly AnalyticsRow[],
+  context: CollectContext,
+  keys: Map<string, Enumerated | null>,
+  slugs: Map<string, string>,
+  probe: Probed,
+  workspaceNames: Map<string, string>,
+): Outcome {
+  const scope = {
+    workspace: probe.workspaceId
+      ? { id: probe.workspaceId, name: workspaceNames.get(probe.workspaceId) ?? null }
+      : null,
+    credentialLabel: probe.credential.label,
+    workspaceNamed: Boolean(probe.workspaceId && workspaceNames.has(probe.workspaceId)),
+  };
+  const records: UsageRecord[] = [];
+  let unparseable = 0;
+  for (const row of rows) {
+    const day = utcDayOf(row.date__day);
+    if (day === null) {
+      unparseable += 1;
+      continue;
+    }
+    if (day < context.range.since || day > context.range.until) continue;
+    const record = analyticsRecord(row, day, keys, slugs, scope);
+    if (record) records.push(record);
+  }
+  const diagnostics: Diagnostic[] =
+    unparseable > 0
+      ? [
+          {
+            provider: 'openrouter',
+            level: 'warning',
+            code: 'bucket-unparseable',
+            message: `${unparseable} OpenRouter analytics row(s) for "${probe.credential.label}" carried a date this tool could not read; they are missing from this report.`,
+          },
+        ]
+      : [];
+  return { records, diagnostics };
+}
+
+/**
+ * Analytics names a model by its permaslug; `/activity` and every price table
+ * use the catalogue id. The public catalogue maps one to the other
+ * (`canonical_slug`); a model it does not list keeps its permaslug.
+ */
+async function modelSlugs(
+  context: CollectContext,
+  diagnostics: Diagnostic[],
+): Promise<Map<string, string>> {
+  const slugs = new Map<string, string>();
+  try {
+    const response = await context.http.json<ModelsResponse>(`${BASE_URL}/models`);
+    for (const model of response.data ?? []) {
+      // `:batch`, `:free` and the like are variants of the same permaslug.
+      if (!model.id || !model.canonical_slug || model.id.includes(':')) continue;
+      if (!slugs.has(model.canonical_slug)) slugs.set(model.canonical_slug, model.id);
+    }
+  } catch (error) {
+    diagnostics.push({
+      provider: 'openrouter',
+      level: 'info',
+      code: 'model-catalogue-unavailable',
+      message: `The OpenRouter model catalogue could not be read (${describe(error)}); analytics rows keep the models' permaslugs.`,
+    });
+  }
+  return slugs;
+}
+
+/** Key names to keys; a name two keys share resolves to neither. */
+function keysByName(entries: readonly Enumerated[]): Map<string, Enumerated | null> {
+  const byName = new Map<string, Enumerated | null>();
+  for (const entry of entries) {
+    const name = entry.row.name;
+    if (!name) continue;
+    byName.set(name, byName.has(name) ? null : entry);
+  }
+  return byName;
+}
+
+function analyticsRecord(
+  row: AnalyticsRow,
+  day: string,
+  keys: Map<string, Enumerated | null>,
+  slugs: Map<string, string>,
+  scope: { workspace: Principal | null; credentialLabel: string; workspaceNamed: boolean },
+): UsageRecord | null {
+  const count = (field: (typeof ANALYTICS_METRICS)[number]): number | null => {
+    const value = Number(row[field] ?? Number.NaN);
+    return Number.isFinite(value) ? value : null;
+  };
+  const credits = count('credits_usage');
+  const byok = count('byok_usage') ?? 0;
+  const input = count('tokens_prompt') ?? 0;
+  const output = count('tokens_completion') ?? 0;
+  const reasoning = count('reasoning_tokens') ?? 0;
+  const requests = count('request_count');
+  if (!credits && !byok && !input && !output && !requests) return null;
+
+  const tags: Record<string, string> = {
+    credential: scope.credentialLabel,
+    usageSource: 'analytics',
+  };
+  const permaslug = row.model || null;
+  if (permaslug) tags.modelPermaslug = permaslug;
+  if (scope.workspaceNamed) tags.workspaceNameSource = 'credential-label';
+
+  const name = row.api_key_id || null;
+  const key = name === null ? null : keys.get(name);
+  let apiKey: Principal | null = null;
+  let account: Principal | null = null;
+  if (key) {
+    apiKey = { id: key.row.hash, name };
+    if (key.row.creator_user_id) {
+      account = { id: key.row.creator_user_id, name: null };
+      tags.accountAttribution = 'key-creator';
+    }
+  } else if (name !== null) {
+    // A deleted key, or a name two keys share: the name is all there is.
+    apiKey = { id: `name:${name}`, name };
+    tags.apiKeyIdSource = 'key-name';
+  } else {
+    tags.apiKeyAttribution = 'no-listed-key';
+  }
+
+  const extras: Record<string, number> = { reasoningTokens: reasoning };
+  // BYOK spend leaves OpenRouter's credit balance untouched, so it is tracked
+  // separately instead of being folded into the reported cost.
+  if (byok > 0) extras.byokCostMicros = usdToMicros(byok);
+
+  return {
+    provider: 'openrouter',
+    bucketStart: dayStartUtc(day).toISOString(),
+    bucketEnd: dayEndUtc(day).toISOString(),
+    model: permaslug === null ? null : (slugs.get(permaslug) ?? permaslug),
+    account,
+    apiKey,
+    workspace: scope.workspace,
+    // Prompt caching is a token-kind metric the Analytics API will not group by
+    // key alongside spend, so it stays at zero here, as on `/activity`.
+    tokens: { input, output, cacheCreation: 0, cacheRead: 0, reasoning },
+    requests,
+    reportedCostMicros: credits === null ? null : usdToMicros(credits),
+    extras,
+    tags,
+  };
+}
 
 async function collectKeyActivity(
   context: CollectContext,
@@ -811,6 +1082,38 @@ function result(
     diagnostics,
     identity: null,
   };
+}
+
+/**
+ * The Analytics API as OpenRouter publishes it, for questions the report does
+ * not ask: `meta` lists the metrics and dimensions, anything else is sent as a
+ * query body unchanged. Each management key answers for its own workspace;
+ * inference keys are not asked, since the API refuses them.
+ */
+export async function queryOpenRouterAnalytics(
+  http: HttpClient,
+  credentials: OpenRouterCredentials,
+  request: 'meta' | Record<string, unknown>,
+): Promise<{ label: string; response: unknown; error: string | null }[]> {
+  const management = credentials.keys.filter((key) => key.declaredKind === 'management');
+  return Promise.all(
+    management.map(async (key) => {
+      try {
+        const response =
+          request === 'meta'
+            ? await http.json<unknown>(`${BASE_URL}/analytics/meta`, {
+                headers: authHeaders(key.secret),
+              })
+            : await http.json<unknown>(`${BASE_URL}/analytics/query`, {
+                headers: authHeaders(key.secret),
+                body: request,
+              });
+        return { label: key.label, response, error: null };
+      } catch (error) {
+        return { label: key.label, response: null, error: describe(error) };
+      }
+    }),
+  );
 }
 
 export { DECLARED as OPENROUTER_CAPABILITIES };

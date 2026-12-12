@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { OpenRouterKey } from '../../src/config.js';
-import { createOpenRouterProvider } from '../../src/providers/openrouter.js';
+import {
+  createOpenRouterProvider,
+  queryOpenRouterAnalytics,
+} from '../../src/providers/openrouter.js';
 import type { CollectContext } from '../../src/providers/types.js';
 import { type StubRoute, stubClient } from '../helpers/http.js';
 
@@ -389,5 +392,139 @@ describe('OpenRouter provider', () => {
     // and the capability must say so rather than inherit a declared `true`.
     expect(result.capabilities.hourly).toBe(false);
     expect(fetch.calls.some((url) => url.includes('bucket_width'))).toBe(false);
+  });
+
+  describe('through the Analytics API', () => {
+    const analyticsRow = (overrides: Record<string, unknown> = {}) => ({
+      date__day: '2026-03-02',
+      model: 'anthropic/claude-4.5-haiku-20251001',
+      api_key_id: 'CI key',
+      credits_usage: 0.25,
+      byok_usage: 0,
+      tokens_prompt: '100',
+      tokens_completion: 40,
+      reasoning_tokens: 10,
+      request_count: 3,
+      ...overrides,
+    });
+    const catalogue: StubRoute = {
+      when: '/v1/models',
+      body: {
+        data: [
+          {
+            id: 'anthropic/claude-haiku-4.5',
+            canonical_slug: 'anthropic/claude-4.5-haiku-20251001',
+          },
+          {
+            id: 'anthropic/claude-haiku-4.5:batch',
+            canonical_slug: 'anthropic/claude-4.5-haiku-20251001',
+          },
+        ],
+      },
+    };
+
+    it('reads a year of a workspace in one query, keys resolved to their hashes', async () => {
+      const { ctx, fetch } = context(
+        [
+          keysRoute([{ hash: 'hash-one', name: 'CI key', creator_user_id: 'user_1' }]),
+          probeRoute(true, 'sk-or-v1-abc...xyz', 'ws_1'),
+          catalogue,
+          {
+            when: '/analytics/query',
+            body: {
+              data: {
+                data: [
+                  analyticsRow(),
+                  analyticsRow({ api_key_id: 'deleted key', credits_usage: 0, byok_usage: 0.5 }),
+                  analyticsRow({
+                    api_key_id: 'CI key',
+                    request_count: 0,
+                    tokens_prompt: 0,
+                    tokens_completion: 0,
+                    credits_usage: 0,
+                  }),
+                ],
+                metadata: { truncated: false },
+              },
+            },
+          },
+        ],
+        { since: '2026-01-01', until: '2026-07-26' },
+      );
+
+      const result = await createOpenRouterProvider({
+        keys: [managementKey()],
+        source: 'analytics',
+      }).collect(ctx);
+
+      expect(result.status).toBe('ok');
+      // Analytics reaches back a year, so the window is not truncated.
+      expect(result.capabilities.maxLookbackDays).toBe(365);
+      expect(result.diagnostics.map((d) => d.code)).not.toContain('lookback-truncated');
+      // One query for the workspace; no per-key activity fan-out.
+      expect(fetch.calls.filter((url) => url.includes('/activity'))).toHaveLength(0);
+      expect(fetch.calls.filter((url) => url.includes('/analytics/query'))).toHaveLength(1);
+      // A row with nothing in it is not a record.
+      expect(result.records).toHaveLength(2);
+
+      const [keyed, deleted] = result.records;
+      expect(keyed?.model).toBe('anthropic/claude-haiku-4.5');
+      expect(keyed?.tags.modelPermaslug).toBe('anthropic/claude-4.5-haiku-20251001');
+      expect(keyed?.apiKey).toEqual({ id: 'hash-one', name: 'CI key' });
+      expect(keyed?.account).toEqual({ id: 'user_1', name: null });
+      expect(keyed?.reportedCostMicros).toBe(250_000);
+      // Counts can arrive as strings, and are read rather than dropped.
+      expect(keyed?.tokens.input).toBe(100);
+      expect(keyed?.tags.usageSource).toBe('analytics');
+
+      // A key the listing no longer has keeps its name, and says the id is one.
+      expect(deleted?.apiKey).toEqual({ id: 'name:deleted key', name: 'deleted key' });
+      expect(deleted?.tags.apiKeyIdSource).toBe('key-name');
+      // BYOK spend stays out of the reported cost, as on /activity.
+      expect(deleted?.reportedCostMicros).toBe(0);
+      expect(deleted?.extras.byokCostMicros).toBe(500_000);
+    });
+
+    it('falls back to /activity for a workspace whose analytics query fails, never reporting it as zero', async () => {
+      const { ctx } = context([
+        keysRoute([{ hash: 'hash-one', name: 'CI key' }]),
+        probeRoute(true),
+        catalogue,
+        { when: '/analytics/query', status: 403, body: { error: { message: 'forbidden' } } },
+        { when: '/activity', and: ['api_key_hash=hash-one'], body: { data: [activityRow()] } },
+        workspaceRoute([activityRow()]),
+      ]);
+
+      const result = await createOpenRouterProvider({
+        keys: [managementKey()],
+        source: 'analytics',
+      }).collect(ctx);
+
+      expect(result.records).toHaveLength(1);
+      expect(result.records[0]?.tags.upstreamProvider).toBe('Anthropic');
+      expect(result.capabilities.maxLookbackDays).toBe(30);
+      expect(result.diagnostics.map((d) => d.code)).toContain('analytics-unavailable');
+    });
+  });
+
+  it('passes any analytics query through, per management key, and reports a refusal instead of hiding it', async () => {
+    const { http, fetch } = stubClient([
+      { when: '/analytics/meta', body: { data: { metrics: [] } } },
+    ]);
+    const answers = await queryOpenRouterAnalytics(
+      http,
+      { keys: [managementKey('acme'), inferenceKey()] },
+      'meta',
+    );
+    // The inference key is not asked: the Analytics API refuses it.
+    expect(fetch.calls).toHaveLength(1);
+    expect(answers).toEqual([{ label: 'acme', response: { data: { metrics: [] } }, error: null }]);
+
+    const refused = await queryOpenRouterAnalytics(
+      stubClient([{ when: '/analytics/query', status: 403, body: {} }]).http,
+      { keys: [managementKey('acme')] },
+      { metrics: ['request_count'] },
+    );
+    expect(refused[0]?.error).toContain('403');
   });
 });
