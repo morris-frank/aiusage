@@ -264,7 +264,7 @@ describe('OpenAI provider', () => {
     };
     const keys = [
       { label: 'personal', adminKey: 'sk-admin-home', orgId: null },
-      { label: 'soilytix', adminKey: 'sk-admin-work', orgId: null },
+      { label: 'work', adminKey: 'sk-admin-work', orgId: null },
     ];
 
     it('reads every organization once and tags each row with its own', async () => {
@@ -290,7 +290,7 @@ describe('OpenAI provider', () => {
 
       const result = await createOpenAIProvider({ keys }).collect(ctx);
       expect(result.status).toBe('ok');
-      expect(result.records.map((r) => r.tags.organization)).toEqual(['personal', 'soilytix']);
+      expect(result.records.map((r) => r.tags.organization)).toEqual(['personal', 'work']);
     });
 
     it('reads a second key of the same organization once, not twice', async () => {

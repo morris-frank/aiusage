@@ -91,14 +91,11 @@ describe('OpenRouter credentials', () => {
 describe('OpenAI credentials', () => {
   it('takes one labelled admin key per organization, and the same key once', () => {
     const config = loadConfig({
-      OPENAI_ADMIN_KEY_SOILYTIX: 'sk-admin-work',
+      OPENAI_ADMIN_KEY_WORK: 'sk-admin-work',
       OPENAI_ADMIN_KEY_PERSONAL: 'sk-admin-home',
       OPENAI_ADMIN_KEY: 'sk-admin-home',
     });
-    expect(config.credentials.openai?.keys.map((key) => key.label)).toEqual([
-      'default',
-      'soilytix',
-    ]);
+    expect(config.credentials.openai?.keys.map((key) => key.label)).toEqual(['default', 'work']);
     expect(config.secrets).toEqual(expect.arrayContaining(['sk-admin-work', 'sk-admin-home']));
   });
 
